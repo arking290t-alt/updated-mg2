@@ -247,8 +247,9 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
   // Use Existing Stock option
   const [isExistingStock, setIsExistingStock] = useState<boolean>(false);
 
-  // Press photo upload option
+  // Press photo upload option (supports multiple photos for printed)
   const [pressPhotoUrl, setPressPhotoUrl] = useState<string>('');
+  const [pressPhotoUrls, setPressPhotoUrls] = useState<string[]>([]);
 
   // MULTIPLE STOCKS QUEUE FOR JOB
   const [stockQueue, setStockQueue] = useState<StockItemEntry[]>([]);
@@ -536,7 +537,8 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
       receivedAt: isExistingStock ? nowTime : undefined,
       isExistingStock,
       photoUrl: undefined,
-      pressPhotoUrl: !isReel && isPrinted && pressPhotoUrl ? pressPhotoUrl : undefined,
+      pressPhotoUrl: !isReel && isPrinted && (pressPhotoUrls[0] || pressPhotoUrl) ? (pressPhotoUrls[0] || pressPhotoUrl) : undefined,
+      pressPhotoUrls: !isReel && isPrinted && pressPhotoUrls.length > 0 ? pressPhotoUrls : (pressPhotoUrl ? [pressPhotoUrl] : undefined),
       isUrgent: activeJob ? Boolean(activeJob.isUrgent) : isUrgentOrder,
       jobId: activeJob ? activeJob.id : undefined,
       jobName: activeJob ? activeJob.jobName : undefined,
@@ -548,6 +550,7 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
     setStockType('');
     setNotes('');
     setPressPhotoUrl('');
+    setPressPhotoUrls([]);
     setIsExistingStock(false);
     setErrorMessage('');
   };
@@ -659,7 +662,8 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
         receivedAt: isExistingStock ? nowTime : undefined,
         isExistingStock,
         photoUrl: undefined,
-        pressPhotoUrl: !isReel && isPrinted && pressPhotoUrl ? pressPhotoUrl : undefined,
+        pressPhotoUrl: !isReel && isPrinted && (pressPhotoUrls[0] || pressPhotoUrl) ? (pressPhotoUrls[0] || pressPhotoUrl) : undefined,
+        pressPhotoUrls: !isReel && isPrinted && pressPhotoUrls.length > 0 ? pressPhotoUrls : (pressPhotoUrl ? [pressPhotoUrl] : undefined),
         isUrgent: activeJob ? Boolean(activeJob.isUrgent) : isUrgentOrder,
         jobId: activeJob ? activeJob.id : undefined,
         jobName: activeJob ? activeJob.jobName : undefined,
@@ -727,7 +731,8 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
         isExistingStock: Boolean(item.isExistingStock),
         isUrgent: item.isUrgent !== undefined ? item.isUrgent : (activeJob ? Boolean(activeJob.isUrgent) : isUrgentOrder),
         photoUrl: item.category === 'Die' ? (item.photoUrl || undefined) : undefined,
-        pressPhotoUrl: item.pressPhotoUrl || undefined,
+        pressPhotoUrl: item.pressPhotoUrl || (item.pressPhotoUrls && item.pressPhotoUrls[0]) || undefined,
+        pressPhotoUrls: item.pressPhotoUrls || (item.pressPhotoUrl ? [item.pressPhotoUrl] : undefined),
         isUsed: isItemJobCompleted,
         usedAt: isItemJobCompleted ? (activeJob?.completedAt || formatReceivedTimestamp()) : item.usedAt,
         usedJobId: isItemJobCompleted ? linkedJobId : item.usedJobId,
@@ -743,6 +748,7 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
     setStockType('');
     setNotes('');
     setPressPhotoUrl('');
+    setPressPhotoUrls([]);
     setIsExistingStock(false);
     setDieNotes('');
     setDiePhotoUrl('');
@@ -2124,14 +2130,28 @@ export const OrderInventoryModal: React.FC<OrderInventoryModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Press Run Proof / Plate Photo Upload with Drag and Drop */}
+                  {/* Press Run Proof / Plate Photo Upload with Multi-Photo Drag and Drop */}
                   <div className="pt-2">
                     <PhotoDropzone
+                      multiple
+                      values={pressPhotoUrls}
+                      onValuesChange={(urls) => {
+                        setPressPhotoUrls(urls);
+                        setPressPhotoUrl(urls[0] || '');
+                      }}
                       value={pressPhotoUrl}
-                      onChange={(url) => setPressPhotoUrl(url)}
-                      onClear={() => setPressPhotoUrl('')}
-                      label="Press Proof / Artwork Photo (Optional)"
-                      placeholder="Drag & drop press proof or artwork photo or click to browse"
+                      onChange={(url) => {
+                        setPressPhotoUrl(url);
+                        if (url && !pressPhotoUrls.includes(url)) {
+                          setPressPhotoUrls((prev) => [url, ...prev]);
+                        }
+                      }}
+                      onClear={() => {
+                        setPressPhotoUrls([]);
+                        setPressPhotoUrl('');
+                      }}
+                      label="Press Proof / Artwork Photos (Multiple Photos Allowed)"
+                      placeholder="Drag & drop multiple printed photos here or click to browse"
                       accentColor="amber"
                     />
                   </div>

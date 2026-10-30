@@ -30,9 +30,12 @@ import {
   Image as ImageIcon,
   Check,
   Edit3,
-  PackageCheck
+  PackageCheck,
+  FileCheck,
+  Upload
 } from 'lucide-react';
 import { InventoryItem, CorrugationJob, formatReceivedTimestamp } from '../types/job';
+import { PhotoDropzone } from './PhotoDropzone';
 
 interface ExistingInventoryViewProps {
   inventory: InventoryItem[];
@@ -66,6 +69,11 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
   // Receive Stock Modal (for Available Stock)
   const [receiveModalItem, setReceiveModalItem] = useState<InventoryItem | null>(null);
   const [receiveModalQty, setReceiveModalQty] = useState<number>(0);
+  const [receiveChallanUrls, setReceiveChallanUrls] = useState<string[]>([]);
+
+  // Delivery Challan Upload Modal (for already received stock)
+  const [challanModalItem, setChallanModalItem] = useState<InventoryItem | null>(null);
+  const [editChallanUrls, setEditChallanUrls] = useState<string[]>([]);
 
   // Edit Quantity Modal
   const [editQtyModalItem, setEditQtyModalItem] = useState<InventoryItem | null>(null);
@@ -261,19 +269,80 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
   const handleOpenReceiveModal = (item: InventoryItem) => {
     setReceiveModalItem(item);
     setReceiveModalQty(Number(item.quantity) > 0 ? Number(item.quantity) : (item.category === 'Reel' ? 1000 : 500));
+    const existingChallan = item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0
+      ? item.deliveryChallanUrls
+      : (item.deliveryChallanUrl ? [item.deliveryChallanUrl] : []);
+    setReceiveChallanUrls(existingChallan);
   };
 
   const handleConfirmReceive = async () => {
     if (!receiveModalItem || !onUpdateInventoryDetails) return;
     const qty = receiveModalQty > 0 ? receiveModalQty : (Number(receiveModalItem.quantity) || 100);
+    const challanUrl = receiveChallanUrls[0] || undefined;
+    const challanUrls = receiveChallanUrls.length > 0 ? receiveChallanUrls : undefined;
+    const receivedTime = formatReceivedTimestamp();
+
     await onUpdateInventoryDetails(receiveModalItem.id, {
       status: 'Received',
-      receivedAt: formatReceivedTimestamp(),
+      receivedAt: receivedTime,
       quantity: qty,
       isExistingStock: true,
+      deliveryChallanUrl: challanUrl,
+      deliveryChallanUrls: challanUrls,
     });
+    setDetailItem((prev) => (prev && prev.id === receiveModalItem.id ? {
+      ...prev,
+      status: 'Received',
+      receivedAt: receivedTime,
+      quantity: qty,
+      isExistingStock: true,
+      deliveryChallanUrl: challanUrl,
+      deliveryChallanUrls: challanUrls,
+    } : prev));
     setReceiveModalItem(null);
+    setReceiveChallanUrls([]);
     setInventoryTab('available'); // Move to Available Stock to see received lot
+  };
+
+  // Mark Stock as Not Received Handler
+  const handleMarkNotReceived = async (item: InventoryItem) => {
+    if (!onUpdateInventoryDetails) return;
+    await onUpdateInventoryDetails(item.id, {
+      status: 'Not Received',
+      receivedAt: undefined,
+    });
+    setDetailItem((prev) => (prev && prev.id === item.id ? {
+      ...prev,
+      status: 'Not Received',
+      receivedAt: undefined,
+    } : prev));
+  };
+
+  // Delivery Challan Photo Handlers for Already Received Stock
+  const handleOpenChallanModal = (item: InventoryItem) => {
+    setChallanModalItem(item);
+    const existingChallan = item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0
+      ? item.deliveryChallanUrls
+      : (item.deliveryChallanUrl ? [item.deliveryChallanUrl] : []);
+    setEditChallanUrls(existingChallan);
+  };
+
+  const handleSaveChallanPhoto = async () => {
+    if (!challanModalItem || !onUpdateInventoryDetails) return;
+    const challanUrl = editChallanUrls[0] || undefined;
+    const challanUrls = editChallanUrls.length > 0 ? editChallanUrls : undefined;
+
+    await onUpdateInventoryDetails(challanModalItem.id, {
+      deliveryChallanUrl: challanUrl,
+      deliveryChallanUrls: challanUrls,
+    });
+    setDetailItem((prev) => (prev && prev.id === challanModalItem.id ? {
+      ...prev,
+      deliveryChallanUrl: challanUrl,
+      deliveryChallanUrls: challanUrls,
+    } : prev));
+    setChallanModalItem(null);
+    setEditChallanUrls([]);
   };
 
   // Edit Quantity Handlers
@@ -940,10 +1009,33 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                             Existing Stock
                           </span>
                         )}
-                        <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-950/60 text-emerald-400 border border-emerald-800/60 flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Received{item.receivedAt ? `: ${item.receivedAt}` : ''}</span>
-                        </span>
+                        {item.status === 'Received' ? (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-950/60 text-emerald-400 border border-emerald-800/60 flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            <span>Received{item.receivedAt ? `: ${item.receivedAt}` : ''}</span>
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-amber-950/60 text-amber-300 border border-amber-800/60 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-amber-400" />
+                            <span>Not Received</span>
+                          </span>
+                        )}
+                        {/* Delivery Challan badge if uploaded */}
+                        {item.status === 'Received' && (item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0)) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const cUrl = (item.deliveryChallanUrls && item.deliveryChallanUrls[0]) || item.deliveryChallanUrl!;
+                              setPreviewImage({ url: cUrl, title: `${item.stockType} - Delivery Challan` });
+                            }}
+                            className="px-2 py-0.5 rounded text-[11px] font-mono bg-sky-950/60 text-sky-300 border border-sky-800/60 flex items-center gap-1 hover:bg-sky-900/60 transition-colors cursor-pointer"
+                            title="Click to view Delivery Challan photo"
+                          >
+                            <FileCheck className="w-3 h-3 text-sky-400" />
+                            <span>Challan Attached 🔍</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -982,6 +1074,47 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 relative">
+                      {/* MARK RECEIVED ACTION IF NOT RECEIVED */}
+                      {item.status !== 'Received' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReceiveModal(item)}
+                          className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:bg-emerald-500 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                          title="Mark stock as Received and optionally attach delivery challan photo"
+                        >
+                          <PackageCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>Mark Received</span>
+                        </button>
+                      ) : (
+                        <>
+                          {/* MARK NOT RECEIVED ACTION */}
+                          <button
+                            type="button"
+                            onClick={() => handleMarkNotReceived(item)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-slate-400 hover:text-amber-300 bg-slate-950 hover:bg-amber-950/40 border border-slate-800 hover:border-amber-800/50 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                            title="Mark as Not Received"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Not Received</span>
+                          </button>
+
+                          {/* DELIVERY CHALLAN PHOTO BUTTON */}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenChallanModal(item)}
+                            className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center gap-1 border ${
+                              item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0)
+                                ? 'bg-sky-950/40 hover:bg-sky-900/60 text-sky-300 border-sky-800/50'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
+                            }`}
+                            title="Upload or change Delivery Challan photo"
+                          >
+                            <Upload className="w-3.5 h-3.5 text-sky-400" />
+                            <span>{item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0) ? 'Challan' : '+ Challan'}</span>
+                          </button>
+                        </>
+                      )}
+
                       {/* PROMINENT MARK AS USED ACTION */}
                       <button
                         type="button"
@@ -1034,6 +1167,44 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                             onClick={(e) => e.stopPropagation()}
                             className="absolute right-0 top-full mt-1 w-52 bg-slate-900 border border-slate-750 rounded-xl shadow-2xl z-30 py-1.5 animate-in fade-in zoom-in-95 duration-100 text-left"
                           >
+                            {item.status !== 'Received' ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveDropdownId(null);
+                                  handleOpenReceiveModal(item);
+                                }}
+                                className="w-full px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Mark as Received...</span>
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveDropdownId(null);
+                                    handleMarkNotReceived(item);
+                                  }}
+                                  className="w-full px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                                >
+                                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                                  <span>Mark as Not Received</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveDropdownId(null);
+                                    handleOpenChallanModal(item);
+                                  }}
+                                  className="w-full px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                                >
+                                  <FileCheck className="w-3.5 h-3.5 text-sky-400" />
+                                  <span>Delivery Challan Photo...</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -1353,6 +1524,36 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                             <span>Without Job (Unassigned Buffer)</span>
                           </span>
                         )}
+
+                        {/* Receipt Status Badge */}
+                        {item.status === 'Received' ? (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-emerald-950/60 text-emerald-400 border border-emerald-800/60 flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            <span>Received{item.receivedAt ? `: ${item.receivedAt}` : ''}</span>
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-amber-950/60 text-amber-300 border border-amber-800/60 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-amber-400" />
+                            <span>Not Received</span>
+                          </span>
+                        )}
+
+                        {/* Delivery Challan badge if uploaded */}
+                        {item.status === 'Received' && (item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0)) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const cUrl = (item.deliveryChallanUrls && item.deliveryChallanUrls[0]) || item.deliveryChallanUrl!;
+                              setPreviewImage({ url: cUrl, title: `${item.stockType} - Delivery Challan` });
+                            }}
+                            className="px-2 py-0.5 rounded text-[11px] font-mono bg-sky-950/60 text-sky-300 border border-sky-800/60 flex items-center gap-1 hover:bg-sky-900/60 transition-colors cursor-pointer"
+                            title="Click to view Delivery Challan photo"
+                          >
+                            <FileCheck className="w-3 h-3 text-sky-400" />
+                            <span>Challan Attached 🔍</span>
+                          </button>
+                        )}
                       </div>
 
                       {/* Details Grid */}
@@ -1411,6 +1612,46 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 relative">
+                        {/* MARK RECEIVED ACTION IF NOT RECEIVED */}
+                        {item.status !== 'Received' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReceiveModal(item)}
+                            className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:bg-emerald-500 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                            title="Mark stock as Received and optionally attach delivery challan photo"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                            <span>Mark Received</span>
+                          </button>
+                        ) : (
+                          <>
+                            {/* MARK NOT RECEIVED ACTION */}
+                            <button
+                              type="button"
+                              onClick={() => handleMarkNotReceived(item)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-slate-400 hover:text-amber-300 bg-slate-950 hover:bg-amber-950/40 border border-slate-800 hover:border-amber-800/50 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                              title="Mark as Not Received"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Not Received</span>
+                            </button>
+
+                            {/* DELIVERY CHALLAN PHOTO BUTTON */}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenChallanModal(item)}
+                              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center gap-1 border ${
+                                item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0)
+                                  ? 'bg-sky-950/40 hover:bg-sky-900/60 text-sky-300 border-sky-800/50'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
+                              }`}
+                              title="Upload or change Delivery Challan photo"
+                            >
+                              <Upload className="w-3.5 h-3.5 text-sky-400" />
+                              <span>{item.deliveryChallanUrl || (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0) ? 'Challan' : '+ Challan'}</span>
+                            </button>
+                          </>
+                        )}
                         {/* Restore Available Button for items marked Not Used */}
                         {isItemNotUsed(item) && (
                           <button
@@ -1475,6 +1716,44 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                               onClick={(e) => e.stopPropagation()}
                               className="absolute right-0 top-full mt-1 w-52 bg-slate-900 border border-slate-750 rounded-xl shadow-2xl z-30 py-1.5 animate-in fade-in zoom-in-95 duration-100 text-left"
                             >
+                              {item.status !== 'Received' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveDropdownId(null);
+                                    handleOpenReceiveModal(item);
+                                  }}
+                                  className="w-full px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                                >
+                                  <PackageCheck className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>Mark as Received...</span>
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveDropdownId(null);
+                                      handleMarkNotReceived(item);
+                                    }}
+                                    className="w-full px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                                  >
+                                    <Clock className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Mark as Not Received</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveDropdownId(null);
+                                      handleOpenChallanModal(item);
+                                    }}
+                                    className="w-full px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-950/40 flex items-center gap-2 cursor-pointer transition-colors"
+                                  >
+                                    <FileCheck className="w-3.5 h-3.5 text-sky-400" />
+                                    <span>Delivery Challan Photo...</span>
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2310,6 +2589,16 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                       {item.isPrinted ? `Printed${item.printType ? ` [${item.printType}]` : ''} (${item.pressName || 'Assigned'})` : 'Non-Printed (Plain Kraft)'}
                     </span>
                   </div>
+                  <div className="flex items-center justify-between border-b border-slate-850 pb-2">
+                    <span className="text-slate-400 font-medium">Receipt Status:</span>
+                    <span className={`px-2 py-0.5 rounded text-[11px] font-bold flex items-center gap-1 ${
+                      item.status === 'Received' || (!item.status && item.receivedAt)
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    }`}>
+                      {item.status === 'Received' || (!item.status && item.receivedAt) ? '✅ Received' : '⏳ Not Received'}
+                    </span>
+                  </div>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400 font-medium">Recorded Date:</span>
                     <span className="font-mono text-slate-300">{item.orderedAt || '—'}</span>
@@ -2380,11 +2669,174 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* Optional Printed Press Photos */}
+                {item.isPrinted && ((item.pressPhotoUrls && item.pressPhotoUrls.length > 0) || item.pressPhotoUrl) && (() => {
+                  const printedPhotos = item.pressPhotoUrls && item.pressPhotoUrls.length > 0
+                    ? item.pressPhotoUrls
+                    : (item.pressPhotoUrl ? [item.pressPhotoUrl] : []);
+                  return (
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Printed Photos ({printedPhotos.length})</span>
+                        </span>
+                        {printedPhotos.length === 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage({ url: printedPhotos[0], title: `${item.pressName || 'Printed'} Proof` })}
+                            className="text-[11px] text-amber-400 hover:text-amber-300 underline font-medium cursor-pointer"
+                          >
+                            View Full Size
+                          </button>
+                        )}
+                      </div>
+                      <div className={`grid gap-2 ${printedPhotos.length === 1 ? 'grid-cols-1' : printedPhotos.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                        {printedPhotos.map((url, pIdx) => (
+                          <div
+                            key={pIdx}
+                            onClick={() => setPreviewImage({ url, title: `${item.pressName || 'Printed'} Photo #${pIdx + 1}` })}
+                            className="cursor-pointer group relative overflow-hidden rounded-lg border border-slate-800 bg-slate-900 aspect-video hover:border-amber-500/50 transition-all"
+                          >
+                            <img
+                              src={url}
+                              alt={`Printed Photo ${pIdx + 1}`}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                            <div className="absolute inset-0 bg-slate-950/30 group-hover:bg-transparent transition-colors flex items-center justify-center">
+                              <span className="px-2 py-0.5 rounded bg-slate-950/80 text-[10px] text-amber-200 opacity-0 group-hover:opacity-100 transition-opacity font-semibold">
+                                🔍 Enlarge #{pIdx + 1}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Optional Delivery Challan Photos / Proof */}
+                {(() => {
+                  const challanPhotos = (item.deliveryChallanUrls && item.deliveryChallanUrls.length > 0)
+                    ? item.deliveryChallanUrls
+                    : (item.deliveryChallanUrl ? [item.deliveryChallanUrl] : []);
+                  return (
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-sky-300 flex items-center gap-1.5">
+                          <FileCheck className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Delivery Challan Proof {challanPhotos.length > 0 ? `(${challanPhotos.length})` : ''}</span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {challanPhotos.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewImage({ url: challanPhotos[0], title: `Delivery Challan - ${item.stockType}` })}
+                              className="text-[11px] text-sky-400 hover:text-sky-300 underline font-medium cursor-pointer"
+                            >
+                              View Full Size
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailItem(null);
+                              handleOpenChallanModal(item);
+                            }}
+                            className="text-[11px] px-2.5 py-1 rounded bg-sky-950/60 hover:bg-sky-900/80 text-sky-300 border border-sky-800/60 transition-colors font-medium flex items-center gap-1 cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>{challanPhotos.length > 0 ? 'Edit / Add Challan' : '+ Upload Challan'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {challanPhotos.length > 0 ? (
+                        <div className={`grid gap-2 ${challanPhotos.length === 1 ? 'grid-cols-1' : challanPhotos.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                          {challanPhotos.map((url, cIdx) => (
+                            <div
+                              key={cIdx}
+                              onClick={() => setPreviewImage({ url, title: `Delivery Challan #${cIdx + 1} - ${item.stockType}` })}
+                              className="cursor-pointer group relative overflow-hidden rounded-lg border border-slate-800 bg-slate-900 aspect-video hover:border-sky-500/50 transition-all"
+                            >
+                              <img
+                                src={url}
+                                alt={`Challan ${cIdx + 1}`}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                              />
+                              <div className="absolute inset-0 bg-slate-950/30 group-hover:bg-transparent transition-colors flex items-center justify-center">
+                                <span className="px-2 py-0.5 rounded bg-slate-950/80 text-[10px] text-sky-200 opacity-0 group-hover:opacity-100 transition-opacity font-semibold">
+                                  🔍 View Challan #{cIdx + 1}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-lg bg-slate-900/60 border border-dashed border-slate-850 flex items-center justify-between text-xs text-slate-400">
+                          <span>No physical delivery challan uploaded yet.</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailItem(null);
+                              handleOpenChallanModal(item);
+                            }}
+                            className="text-sky-400 hover:text-sky-300 font-semibold underline cursor-pointer"
+                          >
+                            Upload Challan Photo
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Footer */}
-              <div className="px-6 py-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
-                <div>
+              <div className="px-6 py-3.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {/* Receipt status actions */}
+                  {!(item.status === 'Received' || (!item.status && item.receivedAt)) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailItem(null);
+                        handleOpenReceiveModal(item);
+                      }}
+                      className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                    >
+                      <PackageCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>Mark Received</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailItem(null);
+                          handleMarkNotReceived(item);
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-amber-300 hover:text-white bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/60 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                        title="Revert receipt status to Not Received"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>Not Received</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailItem(null);
+                          handleOpenChallanModal(item);
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-sky-300 hover:text-white bg-sky-950/40 hover:bg-sky-900/60 border border-sky-800/60 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                        title="Upload or update delivery challan photo"
+                      >
+                        <FileCheck className="w-3.5 h-3.5" />
+                        <span>Challan Photo</span>
+                      </button>
+                    </div>
+                  )}
+
                   {isUsed && (
                     <button
                       type="button"
@@ -2399,7 +2851,7 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                     </button>
                   )}
                   {!isUsed && !isItemNotUsed(item) && (
-                    <div className="flex items-center gap-2">
+                    <>
                       <button
                         type="button"
                         onClick={() => {
@@ -2422,10 +2874,10 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                         <Archive className="w-3.5 h-3.5 text-amber-400" />
                         <span>Mark Not Used</span>
                       </button>
-                    </div>
+                    </>
                   )}
                   {!isUsed && isItemNotUsed(item) && (
-                    <div className="flex items-center gap-2">
+                    <>
                       <button
                         type="button"
                         onClick={() => {
@@ -2448,7 +2900,7 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                         <CheckSquare className="w-3.5 h-3.5 stroke-[2.5]" />
                         <span>Mark as Used</span>
                       </button>
-                    </div>
+                    </>
                   )}
                 </div>
 
@@ -2568,11 +3020,33 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                 </p>
               </div>
 
+              {/* Optional Delivery Challan Photo */}
+              <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                <label className="text-xs font-semibold text-slate-200 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <FileCheck className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Delivery Challan / Bill Photo</span>
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-400">Optional</span>
+                </label>
+                <PhotoDropzone
+                  photos={receiveChallanUrls}
+                  onPhotosChange={setReceiveChallanUrls}
+                  label="Drop delivery challan photo or browse"
+                  maxPhotos={4}
+                  compressionMaxDimension={1800}
+                  compressionQuality={0.82}
+                />
+              </div>
+
               {/* Action Buttons */}
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setReceiveModalItem(null)}
+                  onClick={() => {
+                    setReceiveModalItem(null);
+                    setReceiveChallanUrls([]);
+                  }}
                   className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
@@ -2584,6 +3058,87 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                 >
                   <Check className="w-4 h-4 stroke-[3]" />
                   <span>Confirm Received</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* =================================================================== */}
+      {/* MODAL: DELIVERY CHALLAN PHOTO UPLOAD (AFTER RECEIPT) */}
+      {/* =================================================================== */}
+      {challanModalItem && (() => {
+        const item = challanModalItem;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
+            <div className="w-full max-w-lg bg-slate-900 border border-sky-500/50 rounded-2xl p-6 shadow-2xl relative space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/30 flex items-center justify-center shrink-0">
+                    <FileCheck className="w-5 h-5 stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Delivery Challan Proof</h3>
+                    <p className="text-xs text-slate-400">Upload physical challan/bill photo for received stock</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChallanModalItem(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Item Info Summary */}
+              <div className="p-3 bg-slate-950 border border-slate-850 rounded-xl space-y-1 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 font-medium">Stock Lot:</span>
+                  <span className="font-bold text-white font-mono">{item.stockType}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 font-medium">Dimensions/Spec:</span>
+                  <span className="font-mono text-amber-300 font-semibold">{item.jobSize || item.punchType || 'Standard'}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 font-medium">Quantity / Supplier:</span>
+                  <span className="text-slate-300 font-mono font-semibold">{Number(item.quantity).toLocaleString()} {item.unit || 'units'} &bull; {item.receivingFrom || '—'}</span>
+                </div>
+              </div>
+
+              {/* PhotoDropzone */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-200 block">
+                  Delivery Challan Photos ({editChallanUrls.length})
+                </label>
+                <PhotoDropzone
+                  photos={editChallanUrls}
+                  onPhotosChange={setEditChallanUrls}
+                  label="Drop delivery challan photo or browse"
+                  maxPhotos={5}
+                  compressionMaxDimension={1800}
+                  compressionQuality={0.82}
+                />
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setChallanModalItem(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveChallanPhoto}
+                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-sky-400 hover:bg-sky-300 active:bg-sky-500 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shadow-md"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>Save Challan Photos</span>
                 </button>
               </div>
             </div>

@@ -20,6 +20,7 @@ export interface CorrugationJob {
   pressStatus?: 'Pending' | 'Completed';
   isPrinted?: boolean;
   pressPhotoUrl?: string; // Optional photo of press print / run setup
+  pressPhotoUrls?: string[]; // Multiple photos of press print / run setup
   processes?: JobProcessStep[]; // Sequence of manufacturing process steps
   completedAt?: string; // Timestamp when job was marked completed
   pressCompletedAt?: string; // Timestamp when press run was marked completed
@@ -57,6 +58,9 @@ export interface InventoryItem {
   punchType?: string;
   photoUrl?: string; // Optional photo for die tooling or stock
   pressPhotoUrl?: string; // Optional photo of press run / proof
+  pressPhotoUrls?: string[]; // Multiple photos of press run / artwork proofs
+  deliveryChallanUrl?: string; // Optional delivery challan / physical invoice photo
+  deliveryChallanUrls?: string[]; // Multiple delivery challan photos
   receivedAt?: string; // Exact timestamp (date & time) when marked as Received
   isExistingStock?: boolean; // Whether ordered from existing factory in-house stock
   isUsed?: boolean; // Whether stock has been consumed/used
@@ -103,6 +107,9 @@ export interface StockItemEntry {
   isUrgent?: boolean;
   photoUrl?: string;
   pressPhotoUrl?: string;
+  pressPhotoUrls?: string[];
+  deliveryChallanUrl?: string;
+  deliveryChallanUrls?: string[];
   receivedAt?: string;
   isExistingStock?: boolean;
   isUsed?: boolean;

@@ -47,6 +47,7 @@ import {
   Bookmark,
   Copy,
   ChevronDown,
+  ChevronUp,
   CheckCircle2,
 } from 'lucide-react';
 
@@ -104,6 +105,15 @@ function getTodayString(): string {
   return new Date().toISOString().split('T')[0];
 }
 
+function formatDisplayDate(dateStr?: string): string {
+  if (!dateStr) return '—';
+  const parts = dateStr.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}.${parts[1]}.${parts[0]}`;
+  }
+  return dateStr;
+}
+
 export const DaybookView: React.FC = () => {
   const [accounts, setAccounts] = useState<DaybookAccount[]>([]);
   const [entries, setEntries] = useState<DaybookEntry[]>([]);
@@ -141,6 +151,15 @@ export const DaybookView: React.FC = () => {
   const [dataSelectedMonth, setDataSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [dataViewFilter, setDataViewFilter] = useState<'month' | 'all'>('month');
   const [dataSearchQuery, setDataSearchQuery] = useState('');
+  const [dataModalTab, setDataModalTab] = useState<'purposes' | 'ledger'>('purposes');
+  const [expandedPurposeRows, setExpandedPurposeRows] = useState<Record<string, boolean>>({});
+
+  const togglePurposeExpand = (pName: string) => {
+    setExpandedPurposeRows((prev) => ({
+      ...prev,
+      [pName]: !prev[pName],
+    }));
+  };
 
   // Modal Dialogs (PIN / Password / Prompts)
   const [promptModal, setPromptModal] = useState<{
@@ -363,30 +382,89 @@ export const DaybookView: React.FC = () => {
       return true;
     });
 
-    // Group by purpose
-    const map = new Map<string, { purpose: string; totalDr: number; totalCr: number; count: number }>();
+    // Group by purpose with transaction dates and full entries
+    interface PurposeGroup {
+      purpose: string;
+      totalDr: number;
+      totalCr: number;
+      count: number;
+      dates: string[];
+      latestDate: string;
+      earliestDate: string;
+      transactions: DaybookEntry[];
+    }
+    const map = new Map<string, PurposeGroup>();
 
     nonStockEntries.forEach((e) => {
       const p = (e.purpose || '').trim() || 'General / Unspecified';
-      const existing = map.get(p) || { purpose: p, totalDr: 0, totalCr: 0, count: 0 };
+      const existing = map.get(p) || {
+        purpose: p,
+        totalDr: 0,
+        totalCr: 0,
+        count: 0,
+        dates: [],
+        latestDate: '',
+        earliestDate: '',
+        transactions: [],
+      };
       if (e.type === 'Dr') {
         existing.totalDr += Number(e.amount) || 0;
       } else {
         existing.totalCr += Number(e.amount) || 0;
       }
       existing.count += 1;
+      if (e.date) {
+        if (!existing.dates.includes(e.date)) {
+          existing.dates.push(e.date);
+        }
+        if (!existing.latestDate || e.date > existing.latestDate) {
+          existing.latestDate = e.date;
+        }
+        if (!existing.earliestDate || e.date < existing.earliestDate) {
+          existing.earliestDate = e.date;
+        }
+      }
+      existing.transactions.push(e);
       map.set(p, existing);
     });
 
-    const allRows = Array.from(map.values());
+    const allRows = Array.from(map.values()).map((row) => ({
+      ...row,
+      dates: [...row.dates].sort().reverse(),
+      transactions: [...row.transactions].sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    }));
 
     // Filter by search query if any
-    const filteredRows = dataSearchQuery.trim()
-      ? allRows.filter((r) => r.purpose.toLowerCase().includes(dataSearchQuery.trim().toLowerCase()))
+    const query = dataSearchQuery.trim().toLowerCase();
+    const filteredRows = query
+      ? allRows.filter((r) =>
+          r.purpose.toLowerCase().includes(query) ||
+          r.transactions.some(
+            (t) =>
+              (t.name && t.name.toLowerCase().includes(query)) ||
+              (t.date && t.date.includes(query)) ||
+              (t.accountName && t.accountName.toLowerCase().includes(query)) ||
+              (t.note && t.note.toLowerCase().includes(query)) ||
+              (t.description && t.description.toLowerCase().includes(query))
+          )
+        )
       : allRows;
 
     // Sort descending by highest activity (totalDr + totalCr)
     filteredRows.sort((a, b) => (b.totalDr + b.totalCr) - (a.totalDr + a.totalCr));
+
+    // Also collect all individual transactions sorted by date descending for ledger view
+    const filteredTransactions = query
+      ? nonStockEntries.filter((e) =>
+          (e.purpose && e.purpose.toLowerCase().includes(query)) ||
+          (e.name && e.name.toLowerCase().includes(query)) ||
+          (e.date && e.date.includes(query)) ||
+          (e.accountName && e.accountName.toLowerCase().includes(query)) ||
+          (e.note && e.note.toLowerCase().includes(query)) ||
+          (e.description && e.description.toLowerCase().includes(query))
+        )
+      : [...nonStockEntries];
+    filteredTransactions.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
     const totalDr = filteredRows.reduce((sum, r) => sum + r.totalDr, 0);
     const totalCr = filteredRows.reduce((sum, r) => sum + r.totalCr, 0);
@@ -395,6 +473,7 @@ export const DaybookView: React.FC = () => {
 
     return {
       rows: filteredRows,
+      allTransactions: filteredTransactions,
       totalDr,
       totalCr,
       netTotal,
@@ -2150,29 +2229,58 @@ export const DaybookView: React.FC = () => {
               </button>
             </div>
 
-            {/* Filter Toolbar (Month Selection + Search) */}
+            {/* Filter Toolbar (Tabs + Month Selection + Search) */}
             <div className="p-4 border-b border-slate-800/80 bg-slate-950/50 flex flex-wrap items-center justify-between gap-3 shrink-0">
-              {/* Left: Month Selection */}
+              {/* Left: View Tabs + Month Selection */}
               <div className="flex flex-wrap items-center gap-2">
+                {/* View Mode Toggle: Purpose Summary vs Full Ledger with Dates */}
                 <div className="flex items-center p-0.5 bg-slate-900 border border-slate-800 rounded-xl text-xs">
                   <button
                     type="button"
-                    onClick={() => setDataViewFilter('month')}
+                    onClick={() => setDataModalTab('purposes')}
                     className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
-                      dataViewFilter === 'month'
+                      dataModalTab === 'purposes'
+                        ? 'bg-amber-500 text-slate-950 shadow-xs'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span>By Purpose ({purposeWiseData.totalPurposes})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDataModalTab('ledger')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      dataModalTab === 'ledger'
                         ? 'bg-amber-500 text-slate-950 shadow-xs'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <Calendar className="w-3.5 h-3.5" />
-                    <span>Selected Month</span>
+                    <span>All Transactions ({purposeWiseData.totalTransactions})</span>
+                  </button>
+                </div>
+
+                {/* Period Filter */}
+                <div className="flex items-center p-0.5 bg-slate-900 border border-slate-800 rounded-xl text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setDataViewFilter('month')}
+                    className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+                      dataViewFilter === 'month'
+                        ? 'bg-slate-800 text-white font-semibold'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Calendar className="w-3 h-3" />
+                    <span>Month</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setDataViewFilter('all')}
-                    className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
                       dataViewFilter === 'all'
-                        ? 'bg-amber-500 text-slate-950 shadow-xs'
+                        ? 'bg-slate-800 text-white font-semibold'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -2181,8 +2289,8 @@ export const DaybookView: React.FC = () => {
                 </div>
 
                 {dataViewFilter === 'month' && (
-                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
-                    <span className="text-[11px] font-mono text-slate-400 uppercase font-semibold">Month:</span>
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                    <span className="text-[10px] font-mono text-slate-400 uppercase font-semibold">Month:</span>
                     <input
                       type="month"
                       value={dataSelectedMonth}
@@ -2198,7 +2306,7 @@ export const DaybookView: React.FC = () => {
                 <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
                 <input
                   type="text"
-                  placeholder="Filter by purpose name..."
+                  placeholder="Search purpose, date, name..."
                   value={dataSearchQuery}
                   onChange={(e) => setDataSearchQuery(e.target.value)}
                   className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
@@ -2239,89 +2347,299 @@ export const DaybookView: React.FC = () => {
               </div>
             </div>
 
-            {/* Purpose Table View */}
+            {/* Content View: Purpose Table vs All Transactions Ledger */}
             <div className="flex-1 overflow-y-auto p-4">
-              {purposeWiseData.rows.length === 0 ? (
-                <div className="p-12 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl space-y-2">
-                  <BarChart3 className="w-8 h-8 text-slate-600 mx-auto" />
-                  <p className="font-semibold text-slate-300">No purpose data recorded for {dataViewFilter === 'month' ? dataSelectedMonth : 'all time'}.</p>
-                  <p className="text-[11px] text-slate-500 max-w-md mx-auto">
-                    Note: Automated stock, paper reel, and die tooling records are excluded from this operational summary.
-                  </p>
-                </div>
+              {dataModalTab === 'purposes' ? (
+                /* BY PURPOSE VIEW */
+                purposeWiseData.rows.length === 0 ? (
+                  <div className="p-12 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl space-y-2">
+                    <BarChart3 className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="font-semibold text-slate-300">No purpose data recorded for {dataViewFilter === 'month' ? dataSelectedMonth : 'all time'}.</p>
+                    <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                      Note: Automated stock, paper reel, and die tooling records are excluded from this operational summary.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400 text-[11px] font-mono uppercase bg-slate-950/80">
+                          <th className="py-2.5 px-3 text-center font-semibold w-10">#</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Purpose Name</th>
+                          <th className="py-2.5 px-3 text-left font-semibold min-w-[130px]">Transaction Date(s)</th>
+                          <th className="py-2.5 px-3 text-center font-semibold w-16">Txns</th>
+                          <th className="py-2.5 px-3 text-right font-semibold text-rose-400">Debit (Dr)</th>
+                          <th className="py-2.5 px-3 text-right font-semibold text-emerald-400">Credit (Cr)</th>
+                          <th className="py-2.5 px-3 text-right font-semibold text-slate-300">Net Balance</th>
+                          <th className="py-2.5 px-2 text-center font-semibold w-10"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-850">
+                        {purposeWiseData.rows.map((row, idx) => {
+                          const rowNet = row.totalCr - row.totalDr;
+                          const isExpanded = !!expandedPurposeRows[row.purpose];
+                          return (
+                            <React.Fragment key={row.purpose}>
+                              <tr 
+                                onClick={() => togglePurposeExpand(row.purpose)}
+                                className={`cursor-pointer transition-colors ${
+                                  isExpanded ? 'bg-slate-850/60' : 'hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <td className="py-2.5 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
+                                <td className="py-2.5 px-3 font-semibold text-white">
+                                  <span className="flex items-center gap-1.5">
+                                    <Tag className="w-3 h-3 text-amber-400 shrink-0" />
+                                    <span>{row.purpose}</span>
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-left">
+                                  {row.dates.length === 1 ? (
+                                    <span className="font-mono text-amber-300 font-semibold flex items-center gap-1">
+                                      <Calendar className="w-3 h-3 text-amber-400 shrink-0" />
+                                      <span>{formatDisplayDate(row.dates[0])}</span>
+                                    </span>
+                                  ) : row.dates.length > 1 ? (
+                                    <div className="space-y-0.5">
+                                      <div className="font-mono text-amber-300 font-semibold flex items-center gap-1 text-[11px]">
+                                        <Calendar className="w-3 h-3 text-amber-400 shrink-0" />
+                                        <span>{formatDisplayDate(row.latestDate)}</span>
+                                        <span className="text-[10px] text-slate-400 font-normal">(Latest)</span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1">
+                                        <span>{formatDisplayDate(row.earliestDate)}</span>
+                                        <span className="text-slate-600">→</span>
+                                        <span>{formatDisplayDate(row.latestDate)}</span>
+                                        <span className="px-1 py-0.2 rounded bg-slate-950 border border-slate-800 text-slate-400 text-[9px]">
+                                          {row.dates.length} days
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-500">—</span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-mono text-slate-400">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-semibold">
+                                    {row.count}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-400">
+                                  {row.totalDr > 0
+                                    ? `₹${row.totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                    : '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-400">
+                                  {row.totalCr > 0
+                                    ? `₹${row.totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                    : '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                                  <span className={rowNet >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    {rowNet >= 0 ? '+' : ''}₹{rowNet.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2 text-center text-slate-400">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      togglePurposeExpand(row.purpose);
+                                    }}
+                                    className="p-1 hover:text-white rounded cursor-pointer transition-colors"
+                                    title={isExpanded ? 'Collapse breakdown' : 'View individual transactions with dates'}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronUp className="w-4 h-4 text-amber-400" />
+                                    ) : (
+                                      <ChevronDown className="w-4 h-4 text-slate-400" />
+                                    )}
+                                  </button>
+                                </td>
+                              </tr>
+
+                              {/* Accordion: Itemized Transactions for this Purpose */}
+                              {isExpanded && (
+                                <tr className="bg-slate-950/70 border-b border-slate-800">
+                                  <td colSpan={8} className="p-3">
+                                    <div className="rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden shadow-inner">
+                                      <div className="px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between text-xs">
+                                        <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                                          <Clock className="w-3.5 h-3.5 text-amber-400" />
+                                          <span>Transaction Breakdown for &ldquo;{row.purpose}&rdquo;</span>
+                                        </span>
+                                        <span className="text-[11px] text-slate-400 font-mono">
+                                          {row.transactions.length} record{row.transactions.length > 1 ? 's' : ''}
+                                        </span>
+                                      </div>
+                                      <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                                        <table className="w-full text-xs">
+                                          <thead>
+                                            <tr className="text-slate-400 border-b border-slate-800 bg-slate-950/50 text-[10px] font-mono uppercase">
+                                              <th className="py-1.5 px-3 text-left font-semibold">Date</th>
+                                              <th className="py-1.5 px-3 text-left font-semibold">Party / Name</th>
+                                              <th className="py-1.5 px-3 text-left font-semibold">Account</th>
+                                              <th className="py-1.5 px-3 text-center font-semibold">Type</th>
+                                              <th className="py-1.5 px-3 text-right font-semibold">Amount</th>
+                                              <th className="py-1.5 px-3 text-left font-semibold">Notes / Description</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-850">
+                                            {row.transactions.map((tx, tIdx) => (
+                                              <tr key={tx.id || tIdx} className="hover:bg-slate-850/50">
+                                                <td className="py-2 px-3 font-mono font-bold text-amber-300 whitespace-nowrap">
+                                                  <span className="flex items-center gap-1">
+                                                    <Calendar className="w-3 h-3 text-amber-400 shrink-0" />
+                                                    <span>{formatDisplayDate(tx.date)}</span>
+                                                  </span>
+                                                </td>
+                                                <td className="py-2 px-3 text-white font-medium">
+                                                  {tx.name || '—'}
+                                                </td>
+                                                <td className="py-2 px-3 font-mono text-slate-300">
+                                                  {tx.accountName || '—'}
+                                                </td>
+                                                <td className="py-2 px-3 text-center">
+                                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
+                                                    tx.type === 'Cr'
+                                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                                  }`}>
+                                                    {tx.type}
+                                                  </span>
+                                                </td>
+                                                <td className={`py-2 px-3 text-right font-mono font-bold ${
+                                                  tx.type === 'Cr' ? 'text-emerald-400' : 'text-rose-400'
+                                                }`}>
+                                                  ₹{Number(tx.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </td>
+                                                <td className="py-2 px-3 text-slate-400 italic text-[11px]">
+                                                  {tx.note || tx.description || '—'}
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                      {/* TOTAL AMOUNT AT BOTTOM */}
+                      <tfoot>
+                        <tr className="border-t-2 border-amber-500/40 bg-slate-950/90 font-bold text-white text-xs">
+                          <td colSpan={3} className="py-3 px-4 text-left font-mono uppercase tracking-wider text-amber-400">
+                            TOTAL AMOUNT (All Purposes)
+                          </td>
+                          <td className="py-3 px-3 text-center font-mono text-amber-300">
+                            {purposeWiseData.totalTransactions}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-rose-400 text-sm">
+                            ₹{purposeWiseData.totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-emerald-400 text-sm">
+                            ₹{purposeWiseData.totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-sm">
+                            <span className={purposeWiseData.netTotal >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                              {purposeWiseData.netTotal >= 0 ? '+' : ''}₹{purposeWiseData.netTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )
               ) : (
-                <div className="overflow-x-auto border border-slate-800 rounded-xl">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 text-[11px] font-mono uppercase bg-slate-950/80">
-                        <th className="py-2.5 px-3 text-center font-semibold w-12">#</th>
-                        <th className="py-2.5 px-3 text-left font-semibold">Purpose Name</th>
-                        <th className="py-2.5 px-3 text-center font-semibold w-24">Txns</th>
-                        <th className="py-2.5 px-3 text-right font-semibold text-rose-400">Debit (Dr)</th>
-                        <th className="py-2.5 px-3 text-right font-semibold text-emerald-400">Credit (Cr)</th>
-                        <th className="py-2.5 px-3 text-right font-semibold text-slate-300">Net Balance</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-850">
-                      {purposeWiseData.rows.map((row, idx) => {
-                        const rowNet = row.totalCr - row.totalDr;
-                        return (
-                          <tr key={row.purpose} className="hover:bg-slate-800/40 transition-colors">
+                /* ALL TRANSACTIONS LEDGER VIEW WITH PROMINENT DATES */
+                purposeWiseData.allTransactions.length === 0 ? (
+                  <div className="p-12 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl space-y-2">
+                    <Calendar className="w-8 h-8 text-slate-600 mx-auto" />
+                    <p className="font-semibold text-slate-300">No transactions recorded for {dataViewFilter === 'month' ? dataSelectedMonth : 'all time'}.</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400 text-[11px] font-mono uppercase bg-slate-950/80">
+                          <th className="py-2.5 px-3 text-center font-semibold w-10">#</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Transaction Date</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Purpose</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Party / Name</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Account</th>
+                          <th className="py-2.5 px-3 text-center font-semibold w-16">Type</th>
+                          <th className="py-2.5 px-3 text-right font-semibold">Amount</th>
+                          <th className="py-2.5 px-3 text-left font-semibold">Note / Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-850">
+                        {purposeWiseData.allTransactions.map((tx, idx) => (
+                          <tr key={tx.id || idx} className="hover:bg-slate-800/40 transition-colors">
                             <td className="py-2.5 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-amber-300 whitespace-nowrap">
+                              <span className="flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                <span>{formatDisplayDate(tx.date)}</span>
+                              </span>
+                            </td>
                             <td className="py-2.5 px-3 font-semibold text-white">
                               <span className="flex items-center gap-1.5">
                                 <Tag className="w-3 h-3 text-amber-400 shrink-0" />
-                                <span>{row.purpose}</span>
+                                <span>{tx.purpose || 'General / Unspecified'}</span>
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 text-center font-mono text-slate-400">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px]">
-                                {row.count}
+                            <td className="py-2.5 px-3 text-slate-200 font-medium">
+                              {tx.name || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-slate-300">
+                              {tx.accountName || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
+                                tx.type === 'Cr'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                  : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                              }`}>
+                                {tx.type}
                               </span>
                             </td>
-                            <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-400">
-                              {row.totalDr > 0
-                                ? `₹${row.totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                                : '—'}
+                            <td className={`py-2.5 px-3 text-right font-mono font-bold ${
+                              tx.type === 'Cr' ? 'text-emerald-400' : 'text-rose-400'
+                            }`}>
+                              ₹{Number(tx.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-400">
-                              {row.totalCr > 0
-                                ? `₹${row.totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                                : '—'}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono font-semibold">
-                              <span className={rowNet >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                                {rowNet >= 0 ? '+' : ''}₹{rowNet.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </span>
+                            <td className="py-2.5 px-3 text-slate-400 italic text-[11px]">
+                              {tx.note || tx.description || '—'}
                             </td>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                    {/* TOTAL AMOUNT AT BOTTOM */}
-                    <tfoot>
-                      <tr className="border-t-2 border-amber-500/40 bg-slate-950/90 font-bold text-white text-xs">
-                        <td colSpan={2} className="py-3 px-4 text-left font-mono uppercase tracking-wider text-amber-400">
-                          TOTAL AMOUNT (All Purposes)
-                        </td>
-                        <td className="py-3 px-3 text-center font-mono text-amber-300">
-                          {purposeWiseData.totalTransactions}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono text-rose-400 text-sm">
-                          ₹{purposeWiseData.totalDr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono text-emerald-400 text-sm">
-                          ₹{purposeWiseData.totalCr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono text-sm">
-                          <span className={purposeWiseData.netTotal >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                            {purposeWiseData.netTotal >= 0 ? '+' : ''}₹{purposeWiseData.netTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-amber-500/40 bg-slate-950/90 font-bold text-white text-xs">
+                          <td colSpan={5} className="py-3 px-4 text-left font-mono uppercase tracking-wider text-amber-400">
+                            TOTAL AMOUNT ({purposeWiseData.allTransactions.length} Transactions)
+                          </td>
+                          <td className="py-3 px-3 text-center font-mono text-slate-400">
+                            —
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-sm">
+                            <span className={purposeWiseData.netTotal >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                              {purposeWiseData.netTotal >= 0 ? '+' : ''}₹{purposeWiseData.netTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-left font-mono text-xs text-slate-400">
+                            Dr: ₹{purposeWiseData.totalDr.toLocaleString('en-IN')} | Cr: ₹{purposeWiseData.totalCr.toLocaleString('en-IN')}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )
               )}
             </div>
 

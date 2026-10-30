@@ -23,7 +23,8 @@ import {
   Printer,
   Workflow,
   BookOpen,
-  FileSpreadsheet
+  FileSpreadsheet,
+  QrCode
 } from 'lucide-react';
 import { GeminiChatBot } from './GeminiChatBot';
 import { NewJobModal } from './NewJobModal';
@@ -34,6 +35,7 @@ import { ExistingInventoryView } from './ExistingInventoryView';
 import { PlantDataView } from './PlantDataView';
 import { DaybookView } from './DaybookView';
 import { QuotationView } from './QuotationView';
+import { LinkToQrView } from './LinkToQrView';
 import { 
   CorrugationJob, 
   InventoryItem, 
@@ -81,9 +83,9 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
   const [isDataMenuExpanded, setIsDataMenuExpanded] = useState(true);
   const [dataTab, setDataTab] = useState<'stock' | 'die' | 'press' | 'process'>('stock');
   
-  // Views: dashboard | pending_jobs | order_inventory | existing_inventory | data | daybook | quotation
+  // Views: dashboard | pending_jobs | order_inventory | existing_inventory | data | daybook | quotation | link_to_qr
   const [currentView, setCurrentView] = useState<
-    'dashboard' | 'pending_jobs' | 'order_inventory' | 'existing_inventory' | 'data' | 'daybook' | 'quotation'
+    'dashboard' | 'pending_jobs' | 'order_inventory' | 'existing_inventory' | 'data' | 'daybook' | 'quotation' | 'link_to_qr'
   >('dashboard');
 
   // Modals State
@@ -421,13 +423,17 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
         if (stockItems.length > 0) {
           const hasPrintedStock = stockItems.some((o) => o.isPrinted);
           const assignedPress = stockItems.find((o) => o.isPrinted && o.pressName)?.pressName;
-          const assignedPressPhoto = stockItems.find((o) => o.pressPhotoUrl || (o.isPrinted && o.photoUrl));
-          const pressPhotoUrl = assignedPressPhoto?.pressPhotoUrl || (assignedPressPhoto?.isPrinted ? assignedPressPhoto?.photoUrl : undefined);
+          const assignedPressPhoto = stockItems.find(
+            (o) => o.pressPhotoUrl || (o.pressPhotoUrls && o.pressPhotoUrls.length > 0) || (o.isPrinted && o.photoUrl)
+          );
+          const pressPhotoUrl = assignedPressPhoto?.pressPhotoUrl || assignedPressPhoto?.pressPhotoUrls?.[0] || (assignedPressPhoto?.isPrinted ? assignedPressPhoto?.photoUrl : undefined);
+          const pressPhotoUrls = assignedPressPhoto?.pressPhotoUrls || (pressPhotoUrl ? [pressPhotoUrl] : undefined);
 
           await updateJobDetailsInFirestore(targetJobId, {
             isPrinted: hasPrintedStock,
             pressName: hasPrintedStock ? (assignedPress || '') : '',
             ...(pressPhotoUrl ? { pressPhotoUrl } : {}),
+            ...(pressPhotoUrls ? { pressPhotoUrls } : {}),
           });
         }
       }
@@ -814,6 +820,19 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Quotation</span>
+            </button>
+
+            {/* Link to QR Navigation Tab */}
+            <button
+              onClick={() => setCurrentView('link_to_qr')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                currentView === 'link_to_qr'
+                  ? 'bg-indigo-600 text-white font-bold shadow-xs'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Link to QR</span>
             </button>
           </div>
 
@@ -1208,6 +1227,31 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
                 </button>
               </div>
 
+              {/* Link to QR Option in 3-Line Menu */}
+              <div>
+                <button
+                  onClick={() => {
+                    setCurrentView('link_to_qr');
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    currentView === 'link_to_qr'
+                      ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 shadow-xs'
+                      : 'bg-slate-950/60 border border-slate-800/80 text-white hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-6 h-6 rounded-md bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+                      <QrCode className="w-3.5 h-3.5" />
+                    </div>
+                    <span>Link to QR</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-indigo-400 bg-indigo-950/60 px-2 py-0.5 rounded border border-indigo-800/40 font-semibold">
+                    QR Code
+                  </span>
+                </button>
+              </div>
+
               {/* Firebase Database Status Box */}
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80 text-xs space-y-1.5">
                 <div className="flex items-center justify-between text-slate-300 font-medium">
@@ -1435,6 +1479,11 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
         {/* VIEW 7: Quotation Maker & Archive */}
         {currentView === 'quotation' && (
           <QuotationView />
+        )}
+
+        {/* VIEW 8: Link to QR Code Generator & Batch Exporter */}
+        {currentView === 'link_to_qr' && (
+          <LinkToQrView jobs={jobs || []} />
         )}
 
       </main>

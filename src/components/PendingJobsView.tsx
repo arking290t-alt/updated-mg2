@@ -25,9 +25,13 @@ import {
   Camera,
   Check,
   Filter,
-  RotateCcw
+  RotateCcw,
+  FileCheck,
+  Upload,
+  PackageCheck
 } from 'lucide-react';
 import { CorrugationJob, InventoryItem, JobPlacement, JobStatus, JobProcessStep, formatReceivedTimestamp } from '../types/job';
+import { PhotoDropzone } from './PhotoDropzone';
 
 // Helper to extract comparable date and month strings (YYYY-MM-DD and YYYY-MM)
 const getJobDateParts = (createdAt: string | undefined): { dateStr: string; monthStr: string } => {
@@ -94,7 +98,16 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
 
   // Separate Popup Box state for clicked ordered inventory or press detail
   const [selectedInventoryItemPopup, setSelectedInventoryItemPopup] = useState<InventoryItem | null>(null);
+  const [popupChallanUrls, setPopupChallanUrls] = useState<string[]>([]);
   const [selectedPressDetailPopup, setSelectedPressDetailPopup] = useState<CorrugationJob | null>(null);
+
+  const handleOpenInventoryItemPopup = (it: InventoryItem) => {
+    setSelectedInventoryItemPopup(it);
+    const urls = it.deliveryChallanUrls && it.deliveryChallanUrls.length > 0
+      ? it.deliveryChallanUrls
+      : (it.deliveryChallanUrl ? [it.deliveryChallanUrl] : []);
+    setPopupChallanUrls(urls);
+  };
 
   // Process Quick Manager Modal State for Job
   const [processModalJob, setProcessModalJob] = useState<CorrugationJob | null>(null);
@@ -300,13 +313,47 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
     setDeleteConfirmJob(null);
   };
 
-  // Quick status & urgent toggle for ordered inventory popup
+  // Quick status & urgent handlers for ordered inventory popup
+  const handleMarkPopupReceived = async () => {
+    if (!selectedInventoryItemPopup || !onUpdateInventoryDetails) return;
+    const receivedAt = formatReceivedTimestamp();
+    const updates: Partial<InventoryItem> = {
+      status: 'Received',
+      receivedAt,
+      deliveryChallanUrls: popupChallanUrls,
+      deliveryChallanUrl: popupChallanUrls[0] || '',
+    };
+    setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, ...updates } : null));
+    await onUpdateInventoryDetails(selectedInventoryItemPopup.id, updates);
+  };
+
+  const handleMarkPopupNotReceived = async () => {
+    if (!selectedInventoryItemPopup || !onUpdateInventoryDetails) return;
+    const updates: Partial<InventoryItem> = {
+      status: 'Not Received',
+      receivedAt: undefined,
+    };
+    setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, status: 'Not Received', receivedAt: undefined } : null));
+    await onUpdateInventoryDetails(selectedInventoryItemPopup.id, updates);
+  };
+
+  const handleSavePopupChallan = async () => {
+    if (!selectedInventoryItemPopup || !onUpdateInventoryDetails) return;
+    const updates: Partial<InventoryItem> = {
+      deliveryChallanUrls: popupChallanUrls,
+      deliveryChallanUrl: popupChallanUrls[0] || '',
+    };
+    setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, ...updates } : null));
+    await onUpdateInventoryDetails(selectedInventoryItemPopup.id, updates);
+  };
+
   const handleToggleInventoryPopupStatus = async () => {
     if (!selectedInventoryItemPopup || !onUpdateInventoryDetails) return;
-    const nextStatus = selectedInventoryItemPopup.status === 'Received' ? 'Not Received' : 'Received';
-    const receivedAt = nextStatus === 'Received' ? formatReceivedTimestamp() : undefined;
-    setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, status: nextStatus, receivedAt } : null));
-    await onUpdateInventoryDetails(selectedInventoryItemPopup.id, { status: nextStatus, receivedAt });
+    if (selectedInventoryItemPopup.status === 'Received') {
+      await handleMarkPopupNotReceived();
+    } else {
+      await handleMarkPopupReceived();
+    }
   };
 
   const handleToggleInventoryPopupUrgent = async () => {
@@ -1348,7 +1395,7 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                             {linkedStock.map((it) => (
                               <div
                                 key={it.id}
-                                onClick={() => setSelectedInventoryItemPopup(it)}
+                                onClick={() => handleOpenInventoryItemPopup(it)}
                                 className="p-3.5 rounded-xl bg-slate-950 hover:bg-slate-850 border border-slate-800 hover:border-sky-500/50 transition-all cursor-pointer group shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                                 title="Click to open popup box to mark received or urgent"
                               >
@@ -1371,6 +1418,12 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                                   {it.isExistingStock && (
                                     <span className="px-2 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                       Existing Stock
+                                    </span>
+                                  )}
+                                  {(it.deliveryChallanUrls?.length || it.deliveryChallanUrl) && (
+                                    <span className="px-2 py-0.5 rounded text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/30 font-semibold flex items-center gap-1">
+                                      <FileCheck className="w-3 h-3 text-sky-400" />
+                                      <span>Challan Attached</span>
                                     </span>
                                   )}
                                   <span className={`px-2.5 py-1 rounded-lg font-bold ${
@@ -1411,7 +1464,7 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                             {linkedDie.map((it) => (
                               <div
                                 key={it.id}
-                                onClick={() => setSelectedInventoryItemPopup(it)}
+                                onClick={() => handleOpenInventoryItemPopup(it)}
                                 className="p-3.5 rounded-xl bg-slate-950 hover:bg-slate-850 border border-slate-800 hover:border-purple-500/50 transition-all cursor-pointer group shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                                 title="Click to open popup box to mark received or urgent"
                               >
@@ -1431,6 +1484,12 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                                 </div>
 
                                 <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0 self-start sm:self-auto font-mono text-[11px]">
+                                  {(it.deliveryChallanUrls?.length || it.deliveryChallanUrl) && (
+                                    <span className="px-2 py-0.5 rounded text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/30 font-semibold flex items-center gap-1">
+                                      <FileCheck className="w-3 h-3 text-sky-400" />
+                                      <span>Challan Attached</span>
+                                    </span>
+                                  )}
                                   <span className={`px-2.5 py-1 rounded-lg font-bold ${
                                     it.status === 'Received'
                                       ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
@@ -1605,7 +1664,7 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                   )}
                 </div>
 
-                {/* Optional Die Tooling Photo (Only for Die items, Board Stock has no photos) */}
+                {/* Optional Die Tooling Photo */}
                 {isDie && item.photoUrl && (
                   <div className="p-3.5 rounded-xl bg-slate-950 border border-purple-500/30 space-y-2">
                     <div className="flex items-center justify-between text-xs">
@@ -1634,37 +1693,126 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                   </div>
                 )}
 
+                {/* Optional Printed Photos for Board Stock */}
+                {!isDie && item.isPrinted && (() => {
+                  const printPhotos = item.pressPhotoUrls && item.pressPhotoUrls.length > 0
+                    ? item.pressPhotoUrls
+                    : (item.pressPhotoUrl ? [item.pressPhotoUrl] : []);
+
+                  if (printPhotos.length === 0) return null;
+
+                  return (
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Printed Photos ({printPhotos.length})</span>
+                        </span>
+                        <span className="text-[11px] text-slate-400">Click to enlarge</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {printPhotos.map((pUrl, idx) => (
+                          <div
+                            key={`stock-print-photo-${idx}`}
+                            onClick={() => setPreviewImage({ url: pUrl, title: `${item.stockType} - Printed Photo #${idx + 1}` })}
+                            className="cursor-pointer group relative overflow-hidden rounded-lg border border-slate-800 aspect-video bg-slate-900"
+                          >
+                            <img
+                              src={pUrl}
+                              alt={`Printed Photo #${idx + 1}`}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                            <div className="absolute top-1 left-1 px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] font-mono text-amber-300 font-bold border border-slate-700">
+                              #{idx + 1}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Optional Delivery Challan Proof Section */}
+                <div className="p-3.5 rounded-xl bg-slate-950 border border-sky-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-sky-300 flex items-center gap-1.5">
+                      <FileCheck className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Delivery Challan Proof {popupChallanUrls.length > 0 ? `(${popupChallanUrls.length})` : ''}</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-normal">Optional</span>
+                  </div>
+                  <PhotoDropzone
+                    photos={popupChallanUrls}
+                    onPhotosChange={(newUrls) => {
+                      setPopupChallanUrls(newUrls);
+                      if (onUpdateInventoryDetails) {
+                        onUpdateInventoryDetails(item.id, {
+                          deliveryChallanUrls: newUrls,
+                          deliveryChallanUrl: newUrls[0] || '',
+                        });
+                        setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, deliveryChallanUrls: newUrls, deliveryChallanUrl: newUrls[0] || '' } : null));
+                      }
+                    }}
+                    label="Drop delivery challan photo or browse"
+                    maxPhotos={5}
+                    compressionMaxDimension={1800}
+                    compressionQuality={0.82}
+                  />
+                </div>
+
                 {/* QUICK CONTROLS AREA */}
                 <div className="space-y-3">
                   <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                     <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Quick Status & Priority Controls</span>
+                    <span>Receipt Status & Priority Controls</span>
                   </h4>
 
-                  {/* 1. MARK COMPLETED / RECEIVED TOGGLE BUTTON */}
-                  <button
-                    type="button"
-                    onClick={handleToggleInventoryPopupStatus}
-                    className={`w-full p-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border shadow-sm ${
-                      isReceived
-                        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-600 hover:bg-emerald-900/60'
-                        : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <CheckCircle2 className={`w-4 h-4 ${isReceived ? 'text-emerald-400' : 'text-slate-950'}`} />
-                      <span>{isReceived ? 'Status: Received' : 'Status: Not Received'}</span>
+                  {/* Explicit Received / Not Received Buttons */}
+                  {!isReceived ? (
+                    <button
+                      type="button"
+                      onClick={handleMarkPopupReceived}
+                      className="w-full p-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border shadow-sm bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 text-slate-950 border-emerald-400"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <PackageCheck className="w-4 h-4 stroke-[2.5]" />
+                        <span>Receipt Status: Not Received</span>
+                      </div>
+                      <span className="underline font-mono text-[11px] font-bold">
+                        Click to Mark as Received 📦
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-700/60 flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2 text-emerald-300 font-bold">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                          <span>Status: Received ✅</span>
+                        </div>
+                        {item.receivedAt && (
+                          <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            <span>{item.receivedAt}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleMarkPopupNotReceived}
+                        className="w-full p-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-2 border bg-amber-950/40 hover:bg-amber-900/60 text-amber-300 border-amber-800/60 shadow-xs"
+                      >
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Revert to Not Received</span>
+                      </button>
                     </div>
-                    <span className="underline font-mono text-[11px]">
-                      {isReceived ? 'Click to Mark Not Received' : 'Click to Mark Received'}
-                    </span>
-                  </button>
+                  )}
 
                   {/* 2. MARK URGENT TOGGLE BUTTON */}
                   <button
                     type="button"
                     onClick={handleToggleInventoryPopupUrgent}
-                    className={`w-full p-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border shadow-sm ${
+                    className={`w-full p-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border shadow-sm ${
                       isUrgent
                         ? 'bg-rose-950/60 text-rose-300 border-rose-600 hover:bg-rose-900/60'
                         : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800 hover:border-slate-700'
@@ -1770,34 +1918,52 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Optional Press Photo Proof */}
-                {job.pressPhotoUrl && (
-                  <div className="p-3.5 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-amber-300 flex items-center gap-1.5">
-                        <Camera className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Press Run / Print Proof Photo</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewImage({ url: job.pressPhotoUrl!, title: `${job.jobName} - Press Run Proof` })}
-                        className="text-[11px] text-amber-400 hover:text-amber-300 underline font-medium cursor-pointer"
-                      >
-                        View Full Size
-                      </button>
+                {/* Optional Press Photo Proofs (Supports Multiple Photos) */}
+                {(() => {
+                  const photos = job.pressPhotoUrls && job.pressPhotoUrls.length > 0
+                    ? job.pressPhotoUrls
+                    : (job.pressPhotoUrl ? [job.pressPhotoUrl] : []);
+
+                  if (photos.length === 0) return null;
+
+                  return (
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-amber-500/30 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Press Run / Print Proof Photos ({photos.length})</span>
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          Click any photo to enlarge
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {photos.map((photoUrl, idx) => (
+                          <div
+                            key={`press-photo-${idx}`}
+                            onClick={() => setPreviewImage({ url: photoUrl, title: `${job.jobName} - Press Proof #${idx + 1}` })}
+                            className="cursor-pointer group relative overflow-hidden rounded-lg border border-slate-800 aspect-video bg-slate-900"
+                          >
+                            <img
+                              src={photoUrl}
+                              alt={`Press Proof #${idx + 1}`}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                            <div className="absolute top-1 left-1 px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] font-mono text-amber-300 font-bold border border-slate-700">
+                              #{idx + 1}
+                            </div>
+                            <div className="absolute inset-0 bg-slate-950/20 group-hover:bg-transparent transition-colors flex items-center justify-center">
+                              <span className="p-1 rounded-full bg-slate-950/70 text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                                <Eye className="w-3.5 h-3.5" />
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div 
-                      onClick={() => setPreviewImage({ url: job.pressPhotoUrl!, title: `${job.jobName} - Press Run Proof` })}
-                      className="cursor-pointer group relative overflow-hidden rounded-lg border border-slate-800"
-                    >
-                      <img
-                        src={job.pressPhotoUrl}
-                        alt="Press Proof"
-                        className="w-full h-36 object-cover group-hover:scale-105 transition-transform duration-200"
-                      />
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* QUICK CONTROLS AREA */}
                 <div className="space-y-3">
