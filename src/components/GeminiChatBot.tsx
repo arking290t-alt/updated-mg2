@@ -18,12 +18,15 @@ import {
   ChevronDown,
   Terminal,
   ExternalLink,
+  Download,
+  Activity,
 } from 'lucide-react';
 import { CorrugationJob, InventoryItem } from '../types/job';
 import { Quotation } from '../types/quotation';
 import {
   OllamaModelInfo,
   OllamaFailureReason,
+  OllamaProbeDiagnostic,
   DaybookAccountSummary,
   DaybookEntrySummary,
   AppMasterSettingsSummary,
@@ -33,6 +36,9 @@ import {
   streamOllamaChat,
   formatBytesToGb,
   normalizeOllamaUrl,
+  ONE_LINE_NODE_BRIDGE_CMD,
+  buildWindowsBridgeBat,
+  buildUnixBridgeSh,
 } from '../utils/ollamaClient';
 
 interface ChatMessage {
@@ -108,10 +114,13 @@ export const GeminiChatBot: React.FC<GeminiChatBotProps> = ({
   const [ollamaError, setOllamaError] = useState<string | null>(null);
   const [failureReason, setFailureReason] = useState<OllamaFailureReason>('ok');
   const [isInIframe, setIsInIframe] = useState<boolean>(false);
+  const [probes, setProbes] = useState<OllamaProbeDiagnostic[]>([]);
+  const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
   const [showSettingsPanel, setShowSettingsPanel] = useState<boolean>(false);
   const [setupDismissed, setSetupDismissed] = useState<boolean>(false);
   const [setupTab, setSetupTab] = useState<'local' | 'tunnel'>('local');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const lastAutoScanRef = useRef<number>(0);
   const [numCtx, setNumCtx] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const saved = Number(localStorage.getItem(STORAGE_OLLAMA_CTX_KEY));
@@ -156,11 +165,13 @@ Ask anything about your factory data, accounts, stock, or production schedule!`,
     [jobs, inventory, quotations, daybookAccounts, daybookEntries, settings]
   );
 
-  // Auto-discover local Ollama models on mount
-  const refreshOllamaModels = async (customEndpoint?: string) => {
+  // Auto-discover local Ollama models on mount & on demand
+  const refreshOllamaModels = async (customEndpoint?: string, silent = false) => {
     setIsScanningOllama(true);
     setOllamaError(null);
-    setSetupDismissed(false);
+    if (!silent) {
+      setSetupDismissed(false);
+    }
     const normalized = normalizeOllamaUrl(customEndpoint ?? ollamaUrl);
     if (customEndpoint !== undefined) {
       handleSaveOllamaUrl(normalized);
@@ -172,6 +183,7 @@ Ask anything about your factory data, accounts, stock, or production schedule!`,
     setOllamaModels(result.models);
     setFailureReason(result.reasonCode);
     setIsInIframe(Boolean(result.isInIframe));
+    setProbes(result.probes || []);
 
     if (result.connected && result.models.length > 0) {
       const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_OLLAMA_MODEL_KEY) : '';
@@ -185,7 +197,7 @@ Ask anything about your factory data, accounts, stock, or production schedule!`,
       setSelectedModel('');
       setOllamaError(result.error || 'Ollama is running, but no models are installed. Run "ollama pull gemma4" or "ollama pull llama3.2".');
     } else {
-      setOllamaError(result.error || 'Local Ollama not detected on localhost:11434.');
+      setOllamaError(result.error || 'Local Ollama not detected.');
     }
 
     setIsScanningOllama(false);
@@ -197,10 +209,45 @@ Ask anything about your factory data, accounts, stock, or production schedule!`,
     setTimeout(() => setCopiedCmd(null), 2000);
   };
 
+  const handleDownloadBridgeScript = (platform: 'win' | 'unix') => {
+    const content = platform === 'win' ? buildWindowsBridgeBat() : buildUnixBridgeSh();
+    const filename = platform === 'win' ? 'connect-ollama.bat' : 'connect-ollama.sh';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   useEffect(() => {
+    lastAutoScanRef.current = Date.now();
     refreshOllamaModels();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Automatically re-scan when returning to the browser tab while offline
+  useEffect(() => {
+    const handleFocusScan = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (connectionMode !== 'offline' || isScanningOllama) return;
+      const now = Date.now();
+      if (now - lastAutoScanRef.current < 3500) return;
+      lastAutoScanRef.current = now;
+      refreshOllamaModels(undefined, true);
+    };
+
+    window.addEventListener('focus', handleFocusScan);
+    document.addEventListener('visibilitychange', handleFocusScan);
+    return () => {
+      window.removeEventListener('focus', handleFocusScan);
+      document.removeEventListener('visibilitychange', handleFocusScan);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionMode, isScanningOllama, ollamaUrl]);
 
   const handleSelectModel = (modelName: string) => {
     setSelectedModel(modelName);
@@ -583,7 +630,7 @@ ${fullAppPrompt}`;
 
         {/* Collapsible Ollama Connection & CORS Setup Panel */}
         {(showSettingsPanel || (!isScanningOllama && !isOllamaOnline && ollamaError && !setupDismissed)) && (
-          <div className="p-3.5 rounded-xl bg-slate-900/95 border border-amber-500/30 text-xs space-y-3">
+          <div className="p-3.5 rounded-xl bg-slate-900/95 border border-amber-500/30 text-xs space-y-3 max-h-[340px] overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -610,10 +657,29 @@ ${fullAppPrompt}`;
               </button>
             </div>
 
+            {/* Iframe warning + Open in New Tab button prominently shown at top */}
+            {isInIframe && !isOllamaOnline && typeof window !== 'undefined' && (
+              <div className="p-2.5 rounded-lg bg-indigo-950/70 border border-indigo-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-[11px] text-indigo-100">
+                  <strong className="text-white block">Step 1: Open Outside Preview Frame</strong>
+                  Chrome blocks <code className="text-amber-300">localhost</code> inside embedded frames. Open this app in its own tab first (or paste a tunnel URL below).
+                </div>
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-indigo-500 hover:bg-indigo-400 text-white font-bold rounded-lg text-[11px] flex items-center gap-1.5 shrink-0 justify-center transition-colors shadow-sm"
+                >
+                  <span>Open in New Tab</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="sm:col-span-2 space-y-1">
                 <label className="text-[10px] font-semibold text-slate-400 block">
-                  Ollama Endpoint URL (Localhost or Tunnel URL)
+                  Ollama Endpoint URL (Auto-scans 11434 &amp; 11435, or paste Tunnel URL)
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -658,27 +724,8 @@ ${fullAppPrompt}`;
 
             {!isOllamaOnline && failureReason !== 'no_models' && (
               <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5 text-[11px] text-slate-300">
-                {/* Iframe warning + Open in New Tab button */}
-                {isInIframe && typeof window !== 'undefined' && (
-                  <div className="p-2.5 rounded-lg bg-indigo-950/60 border border-indigo-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="text-[11px] text-indigo-200">
-                      <strong className="text-white block">Running inside Preview Frame:</strong>
-                      Chrome blocks <code className="text-amber-300">localhost:11434</code> inside embedded frames. Open in a standalone tab or use a Cloudflare tunnel below.
-                    </div>
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 bg-indigo-500 hover:bg-indigo-400 text-white font-bold rounded-lg text-[11px] flex items-center gap-1.5 shrink-0 justify-center transition-colors"
-                    >
-                      <span>Open in New Tab</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                )}
-
-                {/* Tabs: Direct Localhost vs 1-Command Tunnel */}
-                <div className="flex items-center gap-1.5 border-b border-slate-800 pb-2">
+                {/* Tabs: 1-Click Local Bridge vs Tunnel */}
+                <div className="flex items-center gap-1.5 border-b border-slate-800 pb-2 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSetupTab('local')}
@@ -688,7 +735,7 @@ ${fullAppPrompt}`;
                         : 'bg-slate-900 text-slate-400 hover:text-white'
                     }`}
                   >
-                    Method 1: Localhost + CORS
+                    Method 1: 1-Click Local Bridge (Recommended)
                   </button>
                   <button
                     type="button"
@@ -699,21 +746,53 @@ ${fullAppPrompt}`;
                         : 'bg-slate-900 text-slate-400 hover:text-white'
                     }`}
                   >
-                    Method 2: Tunnel (Works Anywhere)
+                    Method 2: Tunnel (Works Inside Frame Too)
                   </button>
                 </div>
 
                 {setupTab === 'local' ? (
-                  <div className="space-y-2">
-                    <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Allow browser origin in Ollama (Quit Ollama tray app first if already running):</span>
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] text-slate-300 leading-relaxed">
+                      Modern Chrome blocks direct HTTPS requests to <code className="text-amber-300">11434</code> because Ollama does not send Chrome&apos;s <code className="text-emerald-300">Private-Network</code> header—even with <code className="text-slate-200">OLLAMA_ORIGINS=&quot;*&quot;</code>. Run this 1-click bridge on your PC (no Ollama restart needed) and open the app in a <strong>New Tab</strong>:
                     </div>
-                    <div className="grid grid-cols-1 gap-1.5 font-mono text-[10px]">
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadBridgeScript('win')}
+                        className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Windows Bridge (.bat)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadBridgeScript('unix')}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold rounded-lg text-[11px] flex items-center gap-1.5 cursor-pointer border border-slate-700 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Mac/Linux Bridge (.sh)</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 font-mono text-[10px]">
                       <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
                         <div className="truncate">
-                          <span className="text-slate-400 mr-1.5">Win (Permanent):</span>
-                          <span className="text-emerald-300 select-all">setx OLLAMA_ORIGINS &quot;*&quot;</span>
+                          <span className="text-amber-300 mr-1.5">1-Line Node Bridge:</span>
+                          <span className="text-emerald-300 select-all">{ONE_LINE_NODE_BRIDGE_CMD}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCommand('bridge', ONE_LINE_NODE_BRIDGE_CMD)}
+                          className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded cursor-pointer shrink-0"
+                        >
+                          {copiedCmd === 'bridge' ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                      <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
+                        <div className="truncate">
+                          <span className="text-slate-400 mr-1.5">Or Ollama Env (Win):</span>
+                          <span className="text-slate-300 select-all">setx OLLAMA_ORIGINS &quot;*&quot;</span>
                         </div>
                         <button
                           type="button"
@@ -723,44 +802,19 @@ ${fullAppPrompt}`;
                           {copiedCmd === 'win' ? 'Copied' : 'Copy'}
                         </button>
                       </div>
-                      <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
-                        <div className="truncate">
-                          <span className="text-slate-400 mr-1.5">Mac App:</span>
-                          <span className="text-emerald-300 select-all">launchctl setenv OLLAMA_ORIGINS &quot;*&quot;</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCommand('mac', 'launchctl setenv OLLAMA_ORIGINS "*"')}
-                          className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded cursor-pointer shrink-0"
-                        >
-                          {copiedCmd === 'mac' ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                      <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
-                        <div className="truncate">
-                          <span className="text-slate-400 mr-1.5">Linux / CLI:</span>
-                          <span className="text-emerald-300 select-all">OLLAMA_ORIGINS=&quot;*&quot; ollama serve</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCommand('lin', 'OLLAMA_ORIGINS="*" ollama serve')}
-                          className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded cursor-pointer shrink-0"
-                        >
-                          {copiedCmd === 'lin' ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
                     </div>
+
                     <p className="text-[10px] text-slate-400">
-                      After running the command, <strong>restart the Ollama app</strong>, then click <strong>Connect</strong> above. (If Chrome asks for &quot;Local Network Access&quot;, click <strong>Allow</strong>.)
+                      Once running, this page auto-detects <code className="text-emerald-300">http://localhost:11435</code> when you return to the tab (or click <strong>Connect</strong>).
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    <div className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <div className="space-y-2 font-mono text-[10px]">
+                    <div className="font-sans font-semibold text-slate-200 flex items-center gap-1.5 text-[11px]">
                       <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Run a 1-command HTTPS tunnel (bypasses all browser &amp; iframe blocks):</span>
+                      <span>Run any HTTPS tunnel (works inside frames &amp; across devices):</span>
                     </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800 font-mono text-[10px] flex items-center justify-between gap-2">
+                    <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
                       <span className="text-emerald-300 select-all truncate">
                         cloudflared tunnel --url http://localhost:11434 --http-host-header=&quot;localhost:11434&quot;
                       </span>
@@ -777,9 +831,62 @@ ${fullAppPrompt}`;
                         {copiedCmd === 'cf' ? 'Copied' : 'Copy'}
                       </button>
                     </div>
-                    <p className="text-[10px] text-slate-400">
-                      Paste the generated <code className="text-amber-300">https://....trycloudflare.com</code> URL into the box above and click <strong>Connect</strong>. Works in any browser or iframe with zero CORS config!
+                    <div className="bg-slate-900 p-2 rounded border border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-sky-300 select-all truncate">
+                        ngrok http 11434 --host-header=&quot;localhost:11434&quot;
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyCommand(
+                            'ngrok',
+                            'ngrok http 11434 --host-header="localhost:11434"'
+                          )
+                        }
+                        className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded cursor-pointer shrink-0"
+                      >
+                        {copiedCmd === 'ngrok' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <p className="font-sans text-[10px] text-slate-400">
+                      Paste the generated <code className="text-amber-300">https://...</code> tunnel URL into the box above and click <strong>Connect</strong>.
                     </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Connection Diagnostics */}
+            {probes.length > 0 && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnostics((v) => !v)}
+                  className="text-[10px] font-mono text-slate-400 hover:text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Activity className="w-3 h-3" />
+                  <span>
+                    {showDiagnostics ? 'Hide' : 'Show'} Connection Diagnostics ({probes.length} checks)
+                  </span>
+                </button>
+                {showDiagnostics && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[10px] space-y-1">
+                    {probes.map((p, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-300 truncate">{p.target}</span>
+                        <span
+                          className={
+                            p.status === 'ok'
+                              ? 'text-emerald-400 shrink-0'
+                              : p.status === 'skipped'
+                              ? 'text-slate-500 shrink-0'
+                              : 'text-amber-400 shrink-0'
+                          }
+                        >
+                          {p.detail}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

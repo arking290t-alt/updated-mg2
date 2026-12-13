@@ -73,7 +73,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let activeModel = model;
     if (!activeModel) {
       const tagsRes = await fetch(`${targetBase}/api/tags`, {
-        headers: { 'ngrok-skip-browser-warning': 'true' },
+        headers: {
+          'ngrok-skip-browser-warning': 'true',
+          'bypass-tunnel-reminder': 'true',
+        },
       });
       if (tagsRes.ok) {
         const tagsData = await tagsRes.json();
@@ -91,6 +94,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       headers: {
         'Content-Type': 'application/json',
         'ngrok-skip-browser-warning': 'true',
+        'bypass-tunnel-reminder': 'true',
       },
       body: JSON.stringify({
         model: activeModel,

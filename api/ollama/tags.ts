@@ -49,9 +49,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       signal: controller.signal,
       headers: {
         'ngrok-skip-browser-warning': 'true',
+        'bypass-tunnel-reminder': 'true',
       },
     });
     clearTimeout(timeout);
+
+    if (upstream.status === 403) {
+      sendJson(res, 200, {
+        ok: false,
+        baseUrl: targetUrl,
+        models: [],
+        error: 'Ollama returned HTTP 403 Forbidden. Use --http-host-header="localhost:11434" on your tunnel or set OLLAMA_ORIGINS="*".',
+      });
+      return;
+    }
 
     if (!upstream.ok) {
       sendJson(res, 200, {

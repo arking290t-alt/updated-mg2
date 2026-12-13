@@ -31,8 +31,12 @@ async function fetchOllamaTagsFromServer(baseUrl: string = DEFAULT_SERVER_OLLAMA
       signal: controller.signal,
       headers: {
         'ngrok-skip-browser-warning': 'true',
+        'bypass-tunnel-reminder': 'true',
       },
     });
+    if (res.status === 403) {
+      throw new Error('Ollama returned HTTP 403 Forbidden. Use --http-host-header="localhost:11434" on your tunnel or set OLLAMA_ORIGINS="*".');
+    }
     if (!res.ok) {
       throw new Error(`Ollama /api/tags HTTP ${res.status}`);
     }
@@ -86,6 +90,7 @@ app.post('/api/ollama/chat', async (req: express.Request, res: express.Response)
       headers: {
         'Content-Type': 'application/json',
         'ngrok-skip-browser-warning': 'true',
+        'bypass-tunnel-reminder': 'true',
       },
       body: JSON.stringify({
         model: activeModel,

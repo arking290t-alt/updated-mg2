@@ -60,6 +60,12 @@ export type OllamaFailureReason =
   | 'http_forbidden'
   | 'no_models';
 
+export interface OllamaProbeDiagnostic {
+  target: string;
+  status: 'ok' | 'empty' | 'forbidden' | 'blocked' | 'skipped' | 'error';
+  detail: string;
+}
+
 export interface OllamaDiscoveryResult {
   connected: boolean;
   mode: 'direct' | 'proxy' | 'offline';
@@ -68,9 +74,123 @@ export interface OllamaDiscoveryResult {
   error?: string;
   reasonCode: OllamaFailureReason;
   isInIframe?: boolean;
+  isHttpsOrigin?: boolean;
+  probes: OllamaProbeDiagnostic[];
 }
 
-const DEFAULT_OLLAMA_URLS = ['http://localhost:11434', 'http://127.0.0.1:11434'];
+const DEFAULT_OLLAMA_URLS = [
+  'http://localhost:11434',
+  'http://127.0.0.1:11434',
+  'http://localhost:11435',
+  'http://127.0.0.1:11435',
+];
+
+export const ONE_LINE_NODE_BRIDGE_CMD =
+  `node -e "const h=require('http');const C={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'*','Access-Control-Allow-Private-Network':'true'};h.createServer((q,s)=>{if(q.method==='OPTIONS'){s.writeHead(204,C);return s.end()}const p=h.request({host:'127.0.0.1',port:11434,path:q.url,method:q.method,headers:{...q.headers,host:'localhost:11434'}},r=>{s.writeHead(r.statusCode||200,{...r.headers,...C});r.pipe(s)}).on('error',e=>{s.writeHead(502,C);s.end(e.message)});q.pipe(p)}).listen(11435,'127.0.0.1',()=>console.log('Ollama Bridge running on http://localhost:11435'))"`;
+
+const PYTHON_BRIDGE_SOURCE = [
+  'import http.server, urllib.request',
+  'class P(http.server.BaseHTTPRequestHandler):',
+  '    def _cors(self):',
+  '        self.send_header("Access-Control-Allow-Origin", "*")',
+  '        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")',
+  '        self.send_header("Access-Control-Allow-Headers", "*")',
+  '        self.send_header("Access-Control-Allow-Private-Network", "true")',
+  '    def do_OPTIONS(self):',
+  '        self.send_response(204)',
+  '        self._cors()',
+  '        self.end_headers()',
+  '    def _forward(self, method):',
+  '        length = int(self.headers.get("Content-Length", 0))',
+  '        body = self.rfile.read(length) if length else None',
+  '        req = urllib.request.Request("http://127.0.0.1:11434" + self.path, data=body, method=method, headers={"Content-Type": self.headers.get("Content-Type", "application/json"), "Host": "localhost:11434"})',
+  '        try:',
+  '            with urllib.request.urlopen(req) as upstream:',
+  '                self.send_response(upstream.status)',
+  '                self._cors()',
+  '                self.send_header("Content-Type", upstream.headers.get("Content-Type", "application/json"))',
+  '                self.end_headers()',
+  '                while True:',
+  '                    chunk = upstream.read(1024)',
+  '                    if not chunk:',
+  '                        break',
+  '                    self.wfile.write(chunk)',
+  '                    self.wfile.flush()',
+  '        except Exception as err:',
+  '            self.send_response(502)',
+  '            self._cors()',
+  '            self.end_headers()',
+  '            self.wfile.write(str(err).encode())',
+  '    def do_GET(self):',
+  '        self._forward("GET")',
+  '    def do_POST(self):',
+  '        self._forward("POST")',
+  'print("Ollama Bridge running on http://localhost:11435")',
+  'http.server.ThreadingHTTPServer(("127.0.0.1", 11435), P).serve_forever()',
+].join('\n');
+
+export function buildWindowsBridgeBat(): string {
+  const b64Py =
+    typeof btoa === 'function' ? btoa(PYTHON_BRIDGE_SOURCE) : '';
+  return [
+    '@echo off',
+    'title Local Ollama Browser Bridge (Port 11435 -> 11434)',
+    'echo =======================================================',
+    'echo   MG Manager - Local Ollama Browser Bridge',
+    'echo =======================================================',
+    'echo.',
+    'set OLLAMA_ORIGINS=*',
+    'where node >nul 2>nul',
+    'if %errorlevel%==0 goto USE_NODE',
+    'where python >nul 2>nul',
+    'if %errorlevel%==0 goto USE_PYTHON',
+    'goto FALLBACK_ENV',
+    '',
+    ':USE_NODE',
+    'echo Starting Node.js CORS + Private Network Bridge on http://localhost:11435 ...',
+    'echo Keep this window open while using the AI chat.',
+    ONE_LINE_NODE_BRIDGE_CMD,
+    'pause',
+    'exit /b',
+    '',
+    ':USE_PYTHON',
+    'echo Starting Python CORS + Private Network Bridge on http://localhost:11435 ...',
+    'echo Keep this window open while using the AI chat.',
+    `python -c "import base64;exec(base64.b64decode('${b64Py}').decode())"`,
+    'pause',
+    'exit /b',
+    '',
+    ':FALLBACK_ENV',
+    'echo Node.js or Python not found. Setting permanent OLLAMA_ORIGINS="*" and restarting Ollama...',
+    'setx OLLAMA_ORIGINS "*"',
+    'taskkill /IM "ollama app.exe" /F >nul 2>nul',
+    'taskkill /IM "ollama.exe" /F >nul 2>nul',
+    'start "" ollama serve',
+    'echo Done! Return to the browser tab and click Fetch Models.',
+    'pause',
+  ].join('\r\n');
+}
+
+export function buildUnixBridgeSh(): string {
+  return [
+    '#!/usr/bin/env bash',
+    'echo "======================================================="',
+    'echo "  MG Manager - Local Ollama Browser Bridge"',
+    'echo "======================================================="',
+    'if command -v node >/dev/null 2>&1; then',
+    '  echo "Starting Node.js CORS + Private Network Bridge on http://localhost:11435 ..."',
+    `  ${ONE_LINE_NODE_BRIDGE_CMD}`,
+    'elif command -v python3 >/dev/null 2>&1; then',
+    '  echo "Starting Python3 CORS + Private Network Bridge on http://localhost:11435 ..."',
+    "  python3 - << 'EOF'",
+    PYTHON_BRIDGE_SOURCE,
+    'EOF',
+    'else',
+    '  echo "Neither node nor python3 found. Starting ollama serve with OLLAMA_ORIGINS=*"',
+    '  OLLAMA_ORIGINS="*" ollama serve',
+    'fi',
+  ].join('\n');
+}
 
 export function formatBytesToGb(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -105,20 +225,48 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+async function fetchWithOptionalLocalAddressSpace(
+  input: string,
+  init: RequestInit,
+  isLocalTarget: boolean
+): Promise<Response> {
+  if (isLocalTarget && typeof window !== 'undefined' && window.isSecureContext) {
+    try {
+      const localInit = { ...init, targetAddressSpace: 'local' } as RequestInit;
+      return await fetch(input, localInit);
+    } catch (err: any) {
+      // Only fall back if the browser explicitly rejected the targetAddressSpace property
+      if (err instanceof TypeError && /targetAddressSpace/i.test(err.message || '')) {
+        return fetch(input, init);
+      }
+      throw err;
+    }
+  }
+  return fetch(input, init);
+}
+
 async function tryDirectTagsFetch(url: string, timeoutMs = 4500): Promise<OllamaModelInfo[]> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}/api/tags`, {
-      method: 'GET',
-      mode: 'cors',
-      signal: controller.signal,
-    });
+    const res = await fetchWithOptionalLocalAddressSpace(
+      `${url}/api/tags`,
+      {
+        method: 'GET',
+        mode: 'cors',
+        signal: controller.signal,
+      },
+      isLoopbackUrl(url)
+    );
     if (res.status === 403) {
       throw new Error('HTTP_403_FORBIDDEN');
     }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      throw new Error('HTML_INTERSTITIAL');
     }
     const data = await res.json();
     return Array.isArray(data?.models) ? data.models : [];
@@ -128,7 +276,7 @@ async function tryDirectTagsFetch(url: string, timeoutMs = 4500): Promise<Ollama
 }
 
 /**
- * Automatically probes local Ollama endpoints (browser-direct & backend proxy)
+ * Automatically probes local Ollama endpoints (11434 + 11435 bridge + backend proxy)
  * and fetches installed local Ollama models from /api/tags.
  */
 export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDiscoveryResult> {
@@ -137,6 +285,8 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
 
   const isInIframe =
     typeof window !== 'undefined' ? window.self !== window.top : false;
+  const isHttpsOrigin =
+    typeof window !== 'undefined' ? window.location.protocol === 'https:' : false;
   const isLocalHostSite =
     typeof window !== 'undefined'
       ? ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
@@ -146,44 +296,78 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
     ? Array.from(new Set([normalizedCustom, ...(isDefaultLocal ? DEFAULT_OLLAMA_URLS : [])]))
     : DEFAULT_OLLAMA_URLS;
 
-  // 1. Try browser-direct connection in parallel across localhost & 127.0.0.1 (avoids IPv6 hang)
+  const probes: OllamaProbeDiagnostic[] = [];
   let sawForbidden = false;
   let directError = '';
 
+  // 1. Try browser-direct connection in parallel across localhost/127.0.0.1 (ports 11434 & 11435)
   const directResults = await Promise.allSettled(
     candidateUrls.map(async (url) => {
-      const models = await tryDirectTagsFetch(url, 4500);
+      const models = await tryDirectTagsFetch(url, 4000);
       return { url, models };
     })
   );
 
-  for (const r of directResults) {
+  for (let i = 0; i < directResults.length; i++) {
+    const url = candidateUrls[i];
+    const r = directResults[i];
     if (r.status === 'fulfilled') {
-      const { url, models } = r.value;
-      if (models.length === 0) {
-        return {
-          connected: true,
-          mode: 'direct',
-          baseUrl: url,
-          models: [],
-          reasonCode: 'no_models',
-          isInIframe,
-          error: 'Ollama is connected, but no models are installed yet. Run "ollama pull gemma4" or "ollama pull llama3.2".',
-        };
-      }
-      return {
-        connected: true,
-        mode: 'direct',
-        baseUrl: url,
-        models,
-        reasonCode: 'ok',
-        isInIframe,
-      };
+      const { models } = r.value;
+      probes.push({
+        target: url,
+        status: models.length > 0 ? 'ok' : 'empty',
+        detail: models.length > 0 ? `Connected (${models.length} models)` : 'Connected, 0 models installed',
+      });
     } else {
-      const msg = r.reason?.message || '';
+      const msg = r.reason?.name === 'AbortError' ? 'Timed out' : (r.reason?.message || 'Blocked or offline');
       if (msg === 'HTTP_403_FORBIDDEN') sawForbidden = true;
-      directError = msg || directError;
+      if (!directError) directError = msg;
+      probes.push({
+        target: url,
+        status: msg === 'HTTP_403_FORBIDDEN' ? 'forbidden' : 'blocked',
+        detail:
+          msg === 'HTTP_403_FORBIDDEN'
+            ? 'HTTP 403 (Set OLLAMA_ORIGINS="*")'
+            : msg === 'Failed to fetch'
+            ? isInIframe
+              ? 'Blocked inside iframe or Ollama offline'
+              : 'Blocked by browser CORS/PNA or service not running'
+            : msg,
+      });
     }
+  }
+
+  // Prefer the first fulfilled direct endpoint that actually has models, else first fulfilled empty endpoint
+  const fulfilled = directResults
+    .filter((r): r is PromiseFulfilledResult<{ url: string; models: OllamaModelInfo[] }> => r.status === 'fulfilled')
+    .map((r) => r.value);
+
+  const withModels = fulfilled.find((f) => f.models.length > 0);
+  if (withModels) {
+    return {
+      connected: true,
+      mode: 'direct',
+      baseUrl: withModels.url,
+      models: withModels.models,
+      reasonCode: 'ok',
+      isInIframe,
+      isHttpsOrigin,
+      probes,
+    };
+  }
+
+  if (fulfilled.length > 0) {
+    return {
+      connected: true,
+      mode: 'direct',
+      baseUrl: fulfilled[0].url,
+      models: [],
+      reasonCode: 'no_models',
+      isInIframe,
+      isHttpsOrigin,
+      probes,
+      error: 'Ollama is connected, but no models are installed yet. Run "ollama pull gemma4" or "ollama pull llama3.2".',
+    };
   }
 
   // 2. Try backend proxy (/api/ollama/tags) ONLY when:
@@ -193,7 +377,7 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
   if (shouldTryServerProxy) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const timeoutId = setTimeout(() => controller.abort(), 5500);
       const proxyUrl = normalizedCustom
         ? `/api/ollama/tags?url=${encodeURIComponent(normalizedCustom)}`
         : '/api/ollama/tags';
@@ -207,6 +391,11 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
         const data = await res.json();
         if (data?.ok && Array.isArray(data.models)) {
           const models: OllamaModelInfo[] = data.models;
+          probes.push({
+            target: proxyUrl,
+            status: models.length > 0 ? 'ok' : 'empty',
+            detail: `Server proxy connected (${models.length} models)`,
+          });
           if (models.length === 0) {
             return {
               connected: true,
@@ -215,6 +404,8 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
               models: [],
               reasonCode: 'no_models',
               isInIframe,
+              isHttpsOrigin,
+              probes,
               error: 'Ollama is connected via proxy, but no models are installed.',
             };
           }
@@ -225,15 +416,26 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
             models,
             reasonCode: 'ok',
             isInIframe,
+            isHttpsOrigin,
+            probes,
           };
         }
         if (data?.error) {
           directError = data.error;
+          probes.push({ target: proxyUrl, status: 'error', detail: data.error });
         }
       }
     } catch (err: any) {
-      directError = err?.message || directError;
+      const errMsg = err?.message || 'Proxy error';
+      directError = errMsg;
+      probes.push({ target: '/api/ollama/tags', status: 'error', detail: errMsg });
     }
+  } else {
+    probes.push({
+      target: '/api/ollama/tags (cloud server)',
+      status: 'skipped',
+      detail: 'Skipped: cloud server cannot access localhost on your PC',
+    });
   }
 
   // Build accurate, helpful failure reason for the UI
@@ -246,7 +448,9 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
       models: [],
       reasonCode: 'http_forbidden',
       isInIframe,
-      error: 'Ollama rejected the browser request (HTTP 403). Set OLLAMA_ORIGINS="*" and restart Ollama.',
+      isHttpsOrigin,
+      probes,
+      error: 'Ollama returned HTTP 403 Forbidden. Start the 1-Click Local Bridge (port 11435) or set OLLAMA_ORIGINS="*" and restart Ollama.',
     };
   }
 
@@ -258,7 +462,9 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
       models: [],
       reasonCode: 'iframe_blocked',
       isInIframe: true,
-      error: 'Browser blocked localhost:11434 inside the AI Studio preview frame (or OLLAMA_ORIGINS="*" is not set). Open in a new tab or use a Cloudflare HTTPS tunnel.',
+      isHttpsOrigin,
+      probes,
+      error: 'Chrome blocks localhost inside this embedded preview frame. Click "Open in New Tab" below (or paste an HTTPS tunnel URL).',
     };
   }
 
@@ -269,7 +475,11 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
     models: [],
     reasonCode: 'cors_or_offline',
     isInIframe,
-    error: `Could not reach ${targetDisplay} (${directError || 'blocked by CORS/browser or Ollama not running'}).`,
+    isHttpsOrigin,
+    probes,
+    error: isHttpsOrigin && isDefaultLocal
+      ? 'Could not reach local Ollama from HTTPS browser tab. Run the 1-Click Local Bridge below (or set OLLAMA_ORIGINS="*" and allow Local Network Access).'
+      : `Could not reach ${targetDisplay} (${directError || 'Ollama not running or blocked by CORS'}).`,
   };
 }
 
@@ -446,12 +656,16 @@ export async function streamOllamaChat({
     },
   };
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const res = await fetchWithOptionalLocalAddressSpace(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    },
+    mode === 'direct' && isLoopbackUrl(baseUrl)
+  );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
