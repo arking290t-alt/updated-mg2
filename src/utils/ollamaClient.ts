@@ -53,12 +53,21 @@ export interface FullAppDataContext {
   settings?: AppMasterSettingsSummary;
 }
 
+export type OllamaFailureReason =
+  | 'ok'
+  | 'iframe_blocked'
+  | 'cors_or_offline'
+  | 'http_forbidden'
+  | 'no_models';
+
 export interface OllamaDiscoveryResult {
   connected: boolean;
   mode: 'direct' | 'proxy' | 'offline';
   baseUrl: string;
   models: OllamaModelInfo[];
   error?: string;
+  reasonCode: OllamaFailureReason;
+  isInIframe?: boolean;
 }
 
 const DEFAULT_OLLAMA_URLS = ['http://localhost:11434', 'http://127.0.0.1:11434'];
@@ -71,23 +80,124 @@ export function formatBytesToGb(bytes?: number): string {
   return `${mb.toFixed(0)} MB`;
 }
 
+export function normalizeOllamaUrl(rawUrl?: string): string {
+  let clean = (rawUrl || '').trim();
+  if (!clean) return 'http://localhost:11434';
+  clean = clean.replace(/\/api\/(tags|chat|generate)\/?$/i, '').replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(clean)) {
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|192\.168\.|10\.|172\.)/i.test(clean);
+    clean = `${isLocal ? 'http' : 'https'}://${clean}`;
+  }
+  return clean;
+}
+
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '::1' ||
+      parsed.hostname === '[::1]'
+    );
+  } catch {
+    return /localhost|127\.0\.0\.1/i.test(url);
+  }
+}
+
+async function tryDirectTagsFetch(url: string, timeoutMs = 4500): Promise<OllamaModelInfo[]> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${url}/api/tags`, {
+      method: 'GET',
+      mode: 'cors',
+      signal: controller.signal,
+    });
+    if (res.status === 403) {
+      throw new Error('HTTP_403_FORBIDDEN');
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data?.models) ? data.models : [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 /**
  * Automatically probes local Ollama endpoints (browser-direct & backend proxy)
  * and fetches installed local Ollama models from /api/tags.
  */
 export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDiscoveryResult> {
-  const cleanCustom = (customUrl || '').trim().replace(/\/+$/, '');
-  const candidateUrls = cleanCustom
-    ? [cleanCustom, ...DEFAULT_OLLAMA_URLS.filter((u) => u !== cleanCustom)]
+  const normalizedCustom = customUrl ? normalizeOllamaUrl(customUrl) : '';
+  const isDefaultLocal = !normalizedCustom || isLoopbackUrl(normalizedCustom);
+
+  const isInIframe =
+    typeof window !== 'undefined' ? window.self !== window.top : false;
+  const isLocalHostSite =
+    typeof window !== 'undefined'
+      ? ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
+      : false;
+
+  const candidateUrls = normalizedCustom
+    ? Array.from(new Set([normalizedCustom, ...(isDefaultLocal ? DEFAULT_OLLAMA_URLS : [])]))
     : DEFAULT_OLLAMA_URLS;
 
-  // 1. Try browser-direct connection to local Ollama first (works both locally & on cloud HTTPS if OLLAMA_ORIGINS="*" is set)
-  let lastError = '';
-  for (const url of candidateUrls) {
+  // 1. Try browser-direct connection in parallel across localhost & 127.0.0.1 (avoids IPv6 hang)
+  let sawForbidden = false;
+  let directError = '';
+
+  const directResults = await Promise.allSettled(
+    candidateUrls.map(async (url) => {
+      const models = await tryDirectTagsFetch(url, 4500);
+      return { url, models };
+    })
+  );
+
+  for (const r of directResults) {
+    if (r.status === 'fulfilled') {
+      const { url, models } = r.value;
+      if (models.length === 0) {
+        return {
+          connected: true,
+          mode: 'direct',
+          baseUrl: url,
+          models: [],
+          reasonCode: 'no_models',
+          isInIframe,
+          error: 'Ollama is connected, but no models are installed yet. Run "ollama pull gemma4" or "ollama pull llama3.2".',
+        };
+      }
+      return {
+        connected: true,
+        mode: 'direct',
+        baseUrl: url,
+        models,
+        reasonCode: 'ok',
+        isInIframe,
+      };
+    } else {
+      const msg = r.reason?.message || '';
+      if (msg === 'HTTP_403_FORBIDDEN') sawForbidden = true;
+      directError = msg || directError;
+    }
+  }
+
+  // 2. Try backend proxy (/api/ollama/tags) ONLY when:
+  //    (a) app server itself is running locally on user's machine (isLocalHostSite), OR
+  //    (b) user supplied a public/tunnel URL (not localhost/127.0.0.1), so server bypasses CORS!
+  const shouldTryServerProxy = isLocalHostSite || !isDefaultLocal;
+  if (shouldTryServerProxy) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const res = await fetch(`${url}/api/tags`, {
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const proxyUrl = normalizedCustom
+        ? `/api/ollama/tags?url=${encodeURIComponent(normalizedCustom)}`
+        : '/api/ollama/tags';
+      const res = await fetch(proxyUrl, {
         method: 'GET',
         signal: controller.signal,
       });
@@ -95,56 +205,71 @@ export async function discoverOllamaModels(customUrl?: string): Promise<OllamaDi
 
       if (res.ok) {
         const data = await res.json();
-        const models: OllamaModelInfo[] = Array.isArray(data?.models) ? data.models : [];
-        return {
-          connected: true,
-          mode: 'direct',
-          baseUrl: url,
-          models,
-        };
+        if (data?.ok && Array.isArray(data.models)) {
+          const models: OllamaModelInfo[] = data.models;
+          if (models.length === 0) {
+            return {
+              connected: true,
+              mode: 'proxy',
+              baseUrl: data.baseUrl || normalizedCustom || 'http://127.0.0.1:11434',
+              models: [],
+              reasonCode: 'no_models',
+              isInIframe,
+              error: 'Ollama is connected via proxy, but no models are installed.',
+            };
+          }
+          return {
+            connected: true,
+            mode: 'proxy',
+            baseUrl: data.baseUrl || normalizedCustom || 'http://127.0.0.1:11434',
+            models,
+            reasonCode: 'ok',
+            isInIframe,
+          };
+        }
+        if (data?.error) {
+          directError = data.error;
+        }
       }
     } catch (err: any) {
-      lastError = err?.message || 'Unable to reach local Ollama';
+      directError = err?.message || directError;
     }
   }
 
-  // 2. Fallback: Try server proxy /api/ollama/tags (works when app server runs locally alongside Ollama, bypassing browser CORS)
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-    const proxyUrl = cleanCustom
-      ? `/api/ollama/tags?url=${encodeURIComponent(cleanCustom)}`
-      : '/api/ollama/tags';
-    const res = await fetch(proxyUrl, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+  // Build accurate, helpful failure reason for the UI
+  const targetDisplay = normalizedCustom || 'http://localhost:11434';
+  if (sawForbidden) {
+    return {
+      connected: false,
+      mode: 'offline',
+      baseUrl: targetDisplay,
+      models: [],
+      reasonCode: 'http_forbidden',
+      isInIframe,
+      error: 'Ollama rejected the browser request (HTTP 403). Set OLLAMA_ORIGINS="*" and restart Ollama.',
+    };
+  }
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.models)) {
-        return {
-          connected: true,
-          mode: 'proxy',
-          baseUrl: data.baseUrl || cleanCustom || 'http://127.0.0.1:11434',
-          models: data.models,
-        };
-      }
-      if (data?.error) {
-        lastError = data.error;
-      }
-    }
-  } catch (err: any) {
-    lastError = lastError || err?.message || 'Proxy check failed';
+  if (isInIframe && isDefaultLocal) {
+    return {
+      connected: false,
+      mode: 'offline',
+      baseUrl: targetDisplay,
+      models: [],
+      reasonCode: 'iframe_blocked',
+      isInIframe: true,
+      error: 'Browser blocked localhost:11434 inside the AI Studio preview frame (or OLLAMA_ORIGINS="*" is not set). Open in a new tab or use a Cloudflare HTTPS tunnel.',
+    };
   }
 
   return {
     connected: false,
     mode: 'offline',
-    baseUrl: cleanCustom || 'http://localhost:11434',
+    baseUrl: targetDisplay,
     models: [],
-    error: lastError || 'Local Ollama is not reachable on localhost:11434.',
+    reasonCode: 'cors_or_offline',
+    isInIframe,
+    error: `Could not reach ${targetDisplay} (${directError || 'blocked by CORS/browser or Ollama not running'}).`,
   };
 }
 

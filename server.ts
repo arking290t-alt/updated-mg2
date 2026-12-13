@@ -16,13 +16,23 @@ app.use(express.json({ limit: '10mb' }));
 
 const DEFAULT_SERVER_OLLAMA_URL = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
 
+function normalizeServerOllamaUrl(rawUrl?: string): string {
+  const base = (rawUrl || DEFAULT_SERVER_OLLAMA_URL).trim();
+  return base.replace(/\/api\/(tags|chat|generate)\/?$/i, '').replace(/\/+$/, '');
+}
+
 // Helper: Fetch installed models from Ollama
 async function fetchOllamaTagsFromServer(baseUrl: string = DEFAULT_SERVER_OLLAMA_URL) {
-  const cleanUrl = baseUrl.replace(/\/+$/, '');
+  const cleanUrl = normalizeServerOllamaUrl(baseUrl);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(`${cleanUrl}/api/tags`, { signal: controller.signal });
+    const res = await fetch(`${cleanUrl}/api/tags`, {
+      signal: controller.signal,
+      headers: {
+        'ngrok-skip-browser-warning': 'true',
+      },
+    });
     if (!res.ok) {
       throw new Error(`Ollama /api/tags HTTP ${res.status}`);
     }
@@ -38,7 +48,7 @@ async function fetchOllamaTagsFromServer(baseUrl: string = DEFAULT_SERVER_OLLAMA
 // ============================================================================
 app.get('/api/ollama/tags', async (req: express.Request, res: express.Response) => {
   const requestedUrl = typeof req.query.url === 'string' && req.query.url.trim()
-    ? req.query.url.trim().replace(/\/+$/, '')
+    ? normalizeServerOllamaUrl(req.query.url)
     : DEFAULT_SERVER_OLLAMA_URL;
 
   try {
@@ -49,7 +59,7 @@ app.get('/api/ollama/tags', async (req: express.Request, res: express.Response) 
       ok: false,
       baseUrl: requestedUrl,
       models: [],
-      error: err?.message || 'Unable to reach local Ollama server',
+      error: err?.message || 'Unable to reach Ollama server',
     });
   }
 });
@@ -57,7 +67,9 @@ app.get('/api/ollama/tags', async (req: express.Request, res: express.Response) 
 app.post('/api/ollama/chat', async (req: express.Request, res: express.Response) => {
   try {
     const { baseUrl, model, messages, stream = true, options } = req.body || {};
-    const targetBase = (typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : DEFAULT_SERVER_OLLAMA_URL).replace(/\/+$/, '');
+    const targetBase = typeof baseUrl === 'string' && baseUrl.trim()
+      ? normalizeServerOllamaUrl(baseUrl)
+      : DEFAULT_SERVER_OLLAMA_URL;
 
     let activeModel = model;
     if (!activeModel) {
@@ -71,7 +83,10 @@ app.post('/api/ollama/chat', async (req: express.Request, res: express.Response)
 
     const upstream = await fetch(`${targetBase}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+      },
       body: JSON.stringify({
         model: activeModel,
         messages,
