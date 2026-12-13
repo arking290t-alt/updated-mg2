@@ -12,16 +12,111 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+
+const DEFAULT_SERVER_OLLAMA_URL = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+
+// Helper: Fetch installed models from Ollama
+async function fetchOllamaTagsFromServer(baseUrl: string = DEFAULT_SERVER_OLLAMA_URL) {
+  const cleanUrl = baseUrl.replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${cleanUrl}/api/tags`, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Ollama /api/tags HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data?.models) ? data.models : [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// ============================================================================
+// OLLAMA PROXY ENDPOINTS (Auto-discover local models & stream chat)
+// ============================================================================
+app.get('/api/ollama/tags', async (req: express.Request, res: express.Response) => {
+  const requestedUrl = typeof req.query.url === 'string' && req.query.url.trim()
+    ? req.query.url.trim().replace(/\/+$/, '')
+    : DEFAULT_SERVER_OLLAMA_URL;
+
+  try {
+    const models = await fetchOllamaTagsFromServer(requestedUrl);
+    res.json({ ok: true, baseUrl: requestedUrl, models });
+  } catch (err: any) {
+    res.json({
+      ok: false,
+      baseUrl: requestedUrl,
+      models: [],
+      error: err?.message || 'Unable to reach local Ollama server',
+    });
+  }
+});
+
+app.post('/api/ollama/chat', async (req: express.Request, res: express.Response) => {
+  try {
+    const { baseUrl, model, messages, stream = true, options } = req.body || {};
+    const targetBase = (typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : DEFAULT_SERVER_OLLAMA_URL).replace(/\/+$/, '');
+
+    let activeModel = model;
+    if (!activeModel) {
+      const models = await fetchOllamaTagsFromServer(targetBase);
+      if (models.length === 0) {
+        res.status(404).json({ error: 'No local Ollama models found. Run "ollama pull <model>" first.' });
+        return;
+      }
+      activeModel = models[0].name;
+    }
+
+    const upstream = await fetch(`${targetBase}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: activeModel,
+        messages,
+        stream: Boolean(stream),
+        options: options || { num_ctx: 16384, temperature: 0.3 },
+      }),
+    });
+
+    if (!upstream.ok) {
+      const errBody = await upstream.text().catch(() => '');
+      res.status(upstream.status).json({ error: errBody || `Ollama HTTP ${upstream.status}` });
+      return;
+    }
+
+    if (stream && upstream.body) {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) res.write(Buffer.from(value));
+        }
+      } finally {
+        res.end();
+      }
+      return;
+    }
+
+    const data = await upstream.json();
+    res.json(data);
+  } catch (err: any) {
+    console.error('Ollama proxy chat error:', err);
+    res.status(502).json({ error: err?.message || 'Failed to connect to local Ollama instance' });
+  }
+});
 
 // ============================================================================
 // CLEAN BACKEND AI CHAT ENDPOINT: /api/ai/chat
-// Prepared for local Ollama integration (model: gemma4:12b)
-// Receives { message, history, databaseContext } from the client
+// Connects to local Ollama if running, or falls back to domain reasoning engine
 // ============================================================================
 const handleAiChat = async (req: express.Request, res: express.Response) => {
   try {
-    const { message, history, databaseContext } = req.body;
+    const { message, history, databaseContext, model } = req.body;
 
     if (!message || typeof message !== 'string') {
       res.status(400).json({ error: 'Message text is required.' });
@@ -31,28 +126,40 @@ const handleAiChat = async (req: express.Request, res: express.Response) => {
     // Format live factory database context (from Firestore) for the AI model
     let databaseContextPrompt = '';
     if (databaseContext) {
-      const jobsList = Array.isArray(databaseContext.jobs) ? databaseContext.jobs : [];
-      const inventoryList = Array.isArray(databaseContext.inventory) ? databaseContext.inventory : [];
+      if (typeof databaseContext.fullPrompt === 'string' && databaseContext.fullPrompt.trim()) {
+        databaseContextPrompt = `\n\n${databaseContext.fullPrompt}`;
+      } else {
+        const jobsList = Array.isArray(databaseContext.jobs) ? databaseContext.jobs : [];
+        const inventoryList = Array.isArray(databaseContext.inventory) ? databaseContext.inventory : [];
+        const quotationsList = Array.isArray(databaseContext.quotations) ? databaseContext.quotations : [];
+        const accountsList = Array.isArray(databaseContext.daybookAccounts) ? databaseContext.daybookAccounts : [];
+        const entriesList = Array.isArray(databaseContext.daybookEntries) ? databaseContext.daybookEntries : [];
 
-      const pendingJobs = jobsList.filter((j: any) => j.status === 'Pending');
-      const notCompletedJobs = jobsList.filter((j: any) => j.status === 'Not Completed');
-      const completedJobs = jobsList.filter((j: any) => j.status === 'Completed');
-      const jobsAwaitingInventory = jobsList.filter((j: any) => !j.hasInventory);
+        const pendingJobs = jobsList.filter((j: any) => j.status === 'Pending');
+        const notCompletedJobs = jobsList.filter((j: any) => j.status === 'Not Completed');
+        const completedJobs = jobsList.filter((j: any) => j.status === 'Completed');
+        const jobsAwaitingInventory = jobsList.filter((j: any) => !j.hasInventory);
 
-      databaseContextPrompt = `\n\n=== LIVE FACTORY FIRESTORE DATABASE (PROJECT: mg-manager-3ab66) ===
-FACTORY ACTIVE QUEUE & JOBS IN DATABASE:
+        databaseContextPrompt = `\n\n=== LIVE FACTORY FIRESTORE DATABASE (PROJECT: mg-manager-3ab66) ===
+FACTORY ACTIVE QUEUE & JOBS IN DATABASE (${jobsList.length}):
 ${jobsList.length > 0 
   ? jobsList.map((j: any, i: number) => 
-      `${i + 1}. [Job ID: ${j.id}] Name: "${j.jobName}" | Type: "${j.jobType}" | Placement: "${j.jobPlacement}" | Status: ${j.status} | Created: ${j.createdAt} | Inventory Attached: ${j.hasInventory ? 'YES' : 'NO (Awaiting Materials)'}${j.notes ? ` | Notes: "${j.notes}"` : ''}`
+      `${i + 1}. [Job ID: ${j.id}] Name: "${j.jobName}" | Type: "${j.jobType}" | Placement: "${j.jobPlacement}" | Status: ${j.status} | Created: ${j.createdAt} | Inventory Attached: ${j.hasInventory ? 'YES' : 'NO'}${j.notes ? ` | Notes: "${j.notes}"` : ''}`
     ).join('\n')
   : 'No jobs currently in database.'}
 
-FACTORY RAW MATERIAL & INVENTORY LOTS IN DATABASE:
+FACTORY RAW MATERIAL & INVENTORY LOTS IN DATABASE (${inventoryList.length}):
 ${inventoryList.length > 0 
   ? inventoryList.map((inv: any, i: number) => 
-      `${i + 1}. [Lot ID: ${inv.id}] Stock Type: "${inv.stockType}" | Sheet/Reel Size: "${inv.jobSize}" | Qty: ${inv.quantity} units | Supplier: "${inv.receivingFrom}" | Printed: ${inv.isPrinted ? `YES (Press: ${inv.pressName || 'Unspecified'})` : 'NO (Raw Kraft/Fluting)'}${inv.jobName ? ` | Linked to Job: "${inv.jobName}"` : ' | Unassigned Buffer'} | Status: ${inv.status} | Received: ${inv.orderedAt}`
+      `${i + 1}. [Lot ID: ${inv.id}] Stock Type: "${inv.stockType}" | Size: "${inv.jobSize || inv.punchType || '-'}" | Qty: ${inv.quantity} ${inv.unit || 'units'} | Supplier: "${inv.receivingFrom || inv.dieMaker || '-'}" | Printed: ${inv.isPrinted ? `YES (Press: ${inv.pressName || 'Unspecified'})` : 'NO'}${inv.jobName ? ` | Linked Job: "${inv.jobName}"` : ' | Unassigned'} | Status: ${inv.status}`
     ).join('\n')
   : 'No inventory lots currently registered.'}
+
+QUOTATIONS (${quotationsList.length}):
+${quotationsList.slice(0, 40).map((q: any, i: number) => `${i + 1}. Ref:${q.refNo} | Date:${q.date} | Customer:"${q.customerName}" (${q.cityState}) | Items:${(q.items || []).map((it: any) => `${it.particular} (${it.quantity} @ ${it.rate})`).join(', ')}`).join('\n') || 'None'}
+
+DAYBOOK ACCOUNTS (${accountsList.length}) & ENTRIES (${entriesList.length}):
+${accountsList.map((a: any) => `- ${a.name}: Rs.${Number(a.balance || 0).toLocaleString('en-IN')}`).join('\n') || 'No accounts'}
 
 SUMMARY AUDIT METRICS:
 - Total Factory Jobs: ${jobsList.length} (Pending: ${pendingJobs.length}, Not Completed: ${notCompletedJobs.length}, Completed: ${completedJobs.length})
@@ -60,52 +167,60 @@ SUMMARY AUDIT METRICS:
 - Total Inventory Lots: ${inventoryList.length}
 - Total Stock Volume: ${inventoryList.reduce((sum: number, it: any) => sum + (Number(it.quantity) || 0), 0).toLocaleString()} units
 === END LIVE DATABASE ===`;
+      }
     }
 
-    const systemInstruction = `You are the Lead Plant Operations Director and AI Industrial Reasoning Brain for an advanced Corrugation Factory (Corrugated Packaging & Box Manufacturing Plant).
+    const systemInstruction = `You are the Lead Plant Operations & Financial Assistant for a Corrugation Packaging Factory.
+You have FULL live access to the factory's jobs queue, stock/reel/die inventory, customer quotations, daybook accounts & transactions, and plant settings provided below.
+Answer accurately using exact numbers, job names, customer names, stock lots, dates, and rupee amounts from the live data. Be clear, structured, and helpful.${databaseContextPrompt}`;
 
-CRITICAL DIRECTIVE - SHORT AS POSSIBLE BUT HIGHLY DETAILED:
-1. STRICT BREVITY RULE: Maximum 120 - 150 words total! Do NOT write long essays. Get straight to the point.
-2. HIGH DENSITY & SPECIFICITY: Include exact job names, stock sizes, GSM, machine names, starch gel temps (58-62°C), or glue gaps (0.22mm).
-3. STRUCTURE YOUR ANSWER INTO 3 SHORT, PUNCHY SECTIONS:
-   - ⚡ **Diagnosis & Thinking**: 1-2 brief bullets on bottlenecks, root causes, or material gaps.
-   - 📊 **Live Database Facts**: 1-2 bullets with key counts, jobs, or stock lots from the live data.
-   - 🎯 **Immediate Action Plan**: 2 sharp, prioritized steps for the factory floor.${databaseContextPrompt}
+    // Try live local Ollama first if running on this host
+    try {
+      let targetModel = model;
+      if (!targetModel) {
+        const installed = await fetchOllamaTagsFromServer(DEFAULT_SERVER_OLLAMA_URL);
+        if (installed.length > 0) {
+          targetModel = installed[0].name;
+        }
+      }
+      if (targetModel) {
+        const ollamaPayload = {
+          model: targetModel,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            ...(Array.isArray(history) ? history.map((h: any) => ({
+              role: h.role === 'model' ? 'assistant' : 'user',
+              content: h.text
+            })) : []),
+            { role: 'user', content: message }
+          ],
+          stream: false,
+          options: { num_ctx: 16384, temperature: 0.3 }
+        };
+        const ollamaRes = await fetch(`${DEFAULT_SERVER_OLLAMA_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ollamaPayload)
+        });
+        if (ollamaRes.ok) {
+          const ollamaData = await ollamaRes.json();
+          const replyText = ollamaData.message?.content;
+          if (replyText) {
+            res.json({ reply: replyText, source: 'ollama', model: targetModel });
+            return;
+          }
+        }
+      }
+    } catch {
+      // Ollama not reachable from server; fall through to built-in domain engine
+    }
 
-Keep every point concise, technically sound, and immediately actionable.`;
-
-    // --------------------------------------------------------------------------
-    // NOTE: Prepared for local Ollama connection (model: gemma4:12b)
-    // When ready to connect to your local Ollama instance:
-    //
-    // const ollamaPayload = {
-    //   model: 'gemma4:12b',
-    //   messages: [
-    //     { role: 'system', content: systemInstruction },
-    //     ...(Array.isArray(history) ? history.map((h: any) => ({
-    //       role: h.role === 'model' ? 'assistant' : 'user',
-    //       content: h.text
-    //     })) : []),
-    //     { role: 'user', content: message }
-    //   ],
-    //   stream: false
-    // };
-    // const ollamaRes = await fetch(process.env.OLLAMA_URL || 'http://localhost:11434/api/chat', {
-    //   method: 'POST',
-    //   headers: { 'Content-Type': 'application/json' },
-    //   body: JSON.stringify(ollamaPayload)
-    // });
-    // const ollamaData = await ollamaRes.json();
-    // const replyText = ollamaData.message?.content;
-    // --------------------------------------------------------------------------
-
-    // Real-time Plant Reasoning Engine with live database evaluation
+    // Built-in Plant Reasoning Engine fallback
     const replyText = getCorrugationDomainFallback(message, databaseContext);
-
-    res.json({ reply: replyText });
+    res.json({ reply: replyText, source: 'fallback' });
   } catch (error: any) {
     console.error('Error in AI chat endpoint:', error);
-    res.json({ reply: getCorrugationDomainFallback(req.body?.message || '', req.body?.databaseContext) });
+    res.json({ reply: getCorrugationDomainFallback(req.body?.message || '', req.body?.databaseContext), source: 'fallback' });
   }
 };
 

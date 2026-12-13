@@ -1742,8 +1742,8 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                     <span className="text-[10px] text-slate-400 font-normal">Optional</span>
                   </div>
                   <PhotoDropzone
-                    photos={popupChallanUrls}
-                    onPhotosChange={(newUrls) => {
+                    values={popupChallanUrls}
+                    onValuesChange={(newUrls: string[]) => {
                       setPopupChallanUrls(newUrls);
                       if (onUpdateInventoryDetails) {
                         onUpdateInventoryDetails(item.id, {
@@ -1753,10 +1753,12 @@ export const PendingJobsView: React.FC<PendingJobsViewProps> = ({
                         setSelectedInventoryItemPopup((prev) => (prev ? { ...prev, deliveryChallanUrls: newUrls, deliveryChallanUrl: newUrls[0] || '' } : null));
                       }
                     }}
+                    multiple={true}
                     label="Drop delivery challan photo or browse"
-                    maxPhotos={5}
-                    compressionMaxDimension={1800}
-                    compressionQuality={0.82}
+                    maxFiles={5}
+                    maxDimension={1800}
+                    quality={0.82}
+                    accentColor="blue"
                   />
                 </div>
 

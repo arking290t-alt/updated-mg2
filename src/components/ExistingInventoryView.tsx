@@ -3030,12 +3030,14 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                   <span className="text-[10px] font-normal text-slate-400">Optional</span>
                 </label>
                 <PhotoDropzone
-                  photos={receiveChallanUrls}
-                  onPhotosChange={setReceiveChallanUrls}
+                  values={receiveChallanUrls}
+                  onValuesChange={setReceiveChallanUrls}
+                  multiple={true}
                   label="Drop delivery challan photo or browse"
-                  maxPhotos={4}
-                  compressionMaxDimension={1800}
-                  compressionQuality={0.82}
+                  maxFiles={4}
+                  maxDimension={1800}
+                  quality={0.82}
+                  accentColor="blue"
                 />
               </div>
 
@@ -3114,12 +3116,14 @@ export const ExistingInventoryView: React.FC<ExistingInventoryViewProps> = ({
                   Delivery Challan Photos ({editChallanUrls.length})
                 </label>
                 <PhotoDropzone
-                  photos={editChallanUrls}
-                  onPhotosChange={setEditChallanUrls}
+                  values={editChallanUrls}
+                  onValuesChange={setEditChallanUrls}
+                  multiple={true}
                   label="Drop delivery challan photo or browse"
-                  maxPhotos={5}
-                  compressionMaxDimension={1800}
-                  compressionQuality={0.82}
+                  maxFiles={5}
+                  maxDimension={1800}
+                  quality={0.82}
+                  accentColor="blue"
                 />
               </div>
 

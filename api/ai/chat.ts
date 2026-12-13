@@ -145,34 +145,56 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     body = {};
   }
 
-  const { message, databaseContext } = body || {};
+  const { message, history, databaseContext, model } = body || {};
 
   if (!message || typeof message !== 'string') {
     sendJsonResponse(res, 400, { error: 'Message text is required.' });
     return;
   }
 
-  // --------------------------------------------------------------------------
-  // Prepared for local Ollama connection (model: gemma4:12b)
-  // When ready to connect to your local Ollama:
-  //
-  // const ollamaPayload = {
-  //   model: 'gemma4:12b',
-  //   messages: [
-  //     { role: 'user', content: message }
-  //   ],
-  //   stream: false
-  // };
-  // const ollamaRes = await fetch(process.env.OLLAMA_URL || 'http://localhost:11434/api/chat', {
-  //   method: 'POST',
-  //   headers: { 'Content-Type': 'application/json' },
-  //   body: JSON.stringify(ollamaPayload)
-  // });
-  // const ollamaData = await ollamaRes.json();
-  // const replyText = ollamaData.message?.content;
-  // --------------------------------------------------------------------------
+  const ollamaBase = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  try {
+    let targetModel = model;
+    if (!targetModel) {
+      const tagsRes = await fetch(`${ollamaBase}/api/tags`);
+      if (tagsRes.ok) {
+        const tagsData = await tagsRes.json();
+        if (Array.isArray(tagsData?.models) && tagsData.models.length > 0) {
+          targetModel = tagsData.models[0].name;
+        }
+      }
+    }
+    if (targetModel) {
+      const systemInstruction = `You are the Lead Plant Operations & Financial Assistant for a Corrugation Packaging Factory.
+Answer accurately using exact details from the live data below.\n\n${databaseContext?.fullPrompt || ''}`;
+      const ollamaRes = await fetch(`${ollamaBase}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: targetModel,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            ...(Array.isArray(history)
+              ? history.map((h: any) => ({ role: h.role === 'model' ? 'assistant' : 'user', content: h.text }))
+              : []),
+            { role: 'user', content: message },
+          ],
+          stream: false,
+        }),
+      });
+      if (ollamaRes.ok) {
+        const ollamaData = await ollamaRes.json();
+        if (ollamaData?.message?.content) {
+          sendJsonResponse(res, 200, { reply: ollamaData.message.content, source: 'ollama', model: targetModel });
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fallback to domain reasoning if Ollama is not reachable on this host
+  }
 
   const replyText = getCorrugationDomainFallback(message, databaseContext);
 
-  sendJsonResponse(res, 200, { reply: replyText });
+  sendJsonResponse(res, 200, { reply: replyText, source: 'fallback' });
 }

@@ -453,7 +453,7 @@ Ready for batch thermal printing, sticker sheet production, or corrugated carton
                   <option value="" disabled>Select an active job to auto-fill...</option>
                   {jobs.slice(0, 15).map((j) => (
                     <option key={j.id} value={j.id}>
-                      {j.jobName} ({j.jobType}) - Qty: {Number(j.quantity).toLocaleString()}
+                      {j.jobName} ({j.jobType}) - {j.boardSize || j.jobPlacement}
                     </option>
                   ))}
                 </select>

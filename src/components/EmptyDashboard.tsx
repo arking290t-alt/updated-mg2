@@ -49,6 +49,10 @@ import {
   INITIAL_PRINT_TYPES,
   formatReceivedTimestamp
 } from '../types/job';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { db } from '../firebase/config';
+import { Quotation } from '../types/quotation';
+import { DaybookAccountSummary, DaybookEntrySummary } from '../utils/ollamaClient';
 import {
   subscribeToJobs,
   addJobToFirestore,
@@ -67,7 +71,13 @@ import {
   getPersistedInventory,
   getPersistedSettings,
   reconcileCompletedJobsInventory,
-  syncLocalJobsAndInventoryToFirestore
+  syncLocalJobsAndInventoryToFirestore,
+  subscribeToQuotations,
+  getPersistedQuotations,
+  subscribeToJobProcesses,
+  getPersistedJobProcesses,
+  subscribeToDaybookPurposes,
+  getPersistedDaybookPurposes
 } from '../firebase/db';
 
 interface EmptyDashboardProps {
@@ -112,6 +122,13 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
 
   // Inventory Items List (Initialized from localStorage so deletions remain deleted and additions persist on refresh)
   const [inventory, setInventory] = useState<InventoryItem[]>(() => getPersistedInventory());
+
+  // Additional App Data for Complete AI Awareness (Quotations, Daybook, Master Lists)
+  const [quotations, setQuotations] = useState<Quotation[]>(() => getPersistedQuotations());
+  const [daybookAccounts, setDaybookAccounts] = useState<DaybookAccountSummary[]>([]);
+  const [daybookEntries, setDaybookEntries] = useState<DaybookEntrySummary[]>([]);
+  const [jobProcesses, setJobProcesses] = useState<string[]>(() => getPersistedJobProcesses());
+  const [daybookPurposes, setDaybookPurposes] = useState<string[]>(() => getPersistedDaybookPurposes());
 
   // 1. Initial Firestore Setup & Real-time Subscriptions
   useEffect(() => {
@@ -167,6 +184,52 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
       }
     );
 
+    // Subscribe to Quotations, Daybook, and Master Lists so Local AI can read ALL app data
+    const unsubQuotations = subscribeToQuotations((list) => setQuotations(list));
+    const unsubJobProcesses = subscribeToJobProcesses((list) => setJobProcesses(list));
+    const unsubDaybookPurposes = subscribeToDaybookPurposes((list) => setDaybookPurposes(list));
+
+    const unsubAccounts = onSnapshot(
+      collection(db, 'accounts'),
+      (snap) => {
+        const list: DaybookAccountSummary[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          list.push({
+            id: d.id,
+            name: data.name || '',
+            balance: Number(data.balance) || 0,
+          });
+        });
+        setDaybookAccounts(list);
+      },
+      (err) => console.warn('Accounts listener warning:', err)
+    );
+
+    const unsubEntries = onSnapshot(
+      collection(db, 'entries'),
+      (snap) => {
+        const list: DaybookEntrySummary[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          list.push({
+            id: d.id,
+            name: data.name || '',
+            purpose: data.purpose || '',
+            description: data.description || '',
+            amount: Number(data.amount) || 0,
+            accountName: data.accountName || '',
+            type: data.type === 'Cr' ? 'Cr' : 'Dr',
+            date: data.date || '',
+            note: data.note || '',
+            transferGroup: data.transferGroup || null,
+          });
+        });
+        setDaybookEntries(list);
+      },
+      (err) => console.warn('Entries listener warning:', err)
+    );
+
     // Automatically reconcile any stock attached to completed jobs
     reconcileCompletedJobsInventory();
 
@@ -177,6 +240,11 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
       unsubJobs();
       unsubInventory();
       unsubSettings();
+      unsubQuotations();
+      unsubJobProcesses();
+      unsubDaybookPurposes();
+      unsubAccounts();
+      unsubEntries();
     };
   }, []);
 
@@ -1409,9 +1477,26 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
 
               </div>
 
-              {/* Gemini Chat Bot with Live Database Access */}
+              {/* Local Ollama AI Assistant with Full Live App Data Access */}
               <div className="lg:col-span-6">
-                <GeminiChatBot jobs={jobs} inventory={inventory} />
+                <GeminiChatBot
+                  jobs={jobs}
+                  inventory={inventory}
+                  quotations={quotations}
+                  daybookAccounts={daybookAccounts}
+                  daybookEntries={daybookEntries}
+                  settings={{
+                    jobTypes,
+                    stockTypes,
+                    suppliers,
+                    presses,
+                    printTypes,
+                    dieMakers,
+                    punchTypes,
+                    jobProcesses,
+                    daybookPurposes,
+                  }}
+                />
               </div>
             </div>
           </div>
