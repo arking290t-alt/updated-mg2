@@ -26,7 +26,6 @@ import {
   FileSpreadsheet,
   QrCode
 } from 'lucide-react';
-import { GeminiChatBot } from './GeminiChatBot';
 import { NewJobModal } from './NewJobModal';
 import { PendingJobsView } from './PendingJobsView';
 import { OrderInventoryModal } from './OrderInventoryModal';
@@ -49,10 +48,6 @@ import {
   INITIAL_PRINT_TYPES,
   formatReceivedTimestamp
 } from '../types/job';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase/config';
-import { Quotation } from '../types/quotation';
-import { DaybookAccountSummary, DaybookEntrySummary } from '../utils/ollamaClient';
 import {
   subscribeToJobs,
   addJobToFirestore,
@@ -72,12 +67,6 @@ import {
   getPersistedSettings,
   reconcileCompletedJobsInventory,
   syncLocalJobsAndInventoryToFirestore,
-  subscribeToQuotations,
-  getPersistedQuotations,
-  subscribeToJobProcesses,
-  getPersistedJobProcesses,
-  subscribeToDaybookPurposes,
-  getPersistedDaybookPurposes
 } from '../firebase/db';
 
 interface EmptyDashboardProps {
@@ -122,13 +111,6 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
 
   // Inventory Items List (Initialized from localStorage so deletions remain deleted and additions persist on refresh)
   const [inventory, setInventory] = useState<InventoryItem[]>(() => getPersistedInventory());
-
-  // Additional App Data for Complete AI Awareness (Quotations, Daybook, Master Lists)
-  const [quotations, setQuotations] = useState<Quotation[]>(() => getPersistedQuotations());
-  const [daybookAccounts, setDaybookAccounts] = useState<DaybookAccountSummary[]>([]);
-  const [daybookEntries, setDaybookEntries] = useState<DaybookEntrySummary[]>([]);
-  const [jobProcesses, setJobProcesses] = useState<string[]>(() => getPersistedJobProcesses());
-  const [daybookPurposes, setDaybookPurposes] = useState<string[]>(() => getPersistedDaybookPurposes());
 
   // 1. Initial Firestore Setup & Real-time Subscriptions
   useEffect(() => {
@@ -184,52 +166,6 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
       }
     );
 
-    // Subscribe to Quotations, Daybook, and Master Lists so Local AI can read ALL app data
-    const unsubQuotations = subscribeToQuotations((list) => setQuotations(list));
-    const unsubJobProcesses = subscribeToJobProcesses((list) => setJobProcesses(list));
-    const unsubDaybookPurposes = subscribeToDaybookPurposes((list) => setDaybookPurposes(list));
-
-    const unsubAccounts = onSnapshot(
-      collection(db, 'accounts'),
-      (snap) => {
-        const list: DaybookAccountSummary[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          list.push({
-            id: d.id,
-            name: data.name || '',
-            balance: Number(data.balance) || 0,
-          });
-        });
-        setDaybookAccounts(list);
-      },
-      (err) => console.warn('Accounts listener warning:', err)
-    );
-
-    const unsubEntries = onSnapshot(
-      collection(db, 'entries'),
-      (snap) => {
-        const list: DaybookEntrySummary[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          list.push({
-            id: d.id,
-            name: data.name || '',
-            purpose: data.purpose || '',
-            description: data.description || '',
-            amount: Number(data.amount) || 0,
-            accountName: data.accountName || '',
-            type: data.type === 'Cr' ? 'Cr' : 'Dr',
-            date: data.date || '',
-            note: data.note || '',
-            transferGroup: data.transferGroup || null,
-          });
-        });
-        setDaybookEntries(list);
-      },
-      (err) => console.warn('Entries listener warning:', err)
-    );
-
     // Automatically reconcile any stock attached to completed jobs
     reconcileCompletedJobsInventory();
 
@@ -240,11 +176,6 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
       unsubJobs();
       unsubInventory();
       unsubSettings();
-      unsubQuotations();
-      unsubJobProcesses();
-      unsubDaybookPurposes();
-      unsubAccounts();
-      unsubEntries();
     };
   }, []);
 
@@ -1397,106 +1328,80 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <div className="lg:col-span-6 space-y-6">
-                
-                <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Briefcase className="w-5 h-5 text-amber-400" />
-                      <h2 className="text-base font-bold text-white">Jobs & Inventory Operations</h2>
-                    </div>
-                    <span className="text-xs font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                      {activeQueueCount} Active Jobs
-                    </span>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-8 p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Briefcase className="w-5 h-5 text-amber-400" />
+                    <h2 className="text-base font-bold text-white">Jobs & Inventory Operations</h2>
                   </div>
+                  <span className="text-xs font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                    {activeQueueCount} Active Jobs
+                  </span>
+                </div>
 
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    All jobs and inventory orders are continuously synced with your Firestore database (<code className="text-amber-300 font-mono">mg-manager-3ab66</code>). The AI Assistant can read this entire database live to answer questions or assist with factory planning.
-                  </p>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  All jobs and inventory orders are continuously synced with your Firestore database (<code className="text-amber-300 font-mono">mg-manager-3ab66</code>). Use the top-left 3-line menu or quick actions below to manage production, stock, daybook, quotations, and QR labels.
+                </p>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div 
-                      onClick={() => setCurrentView('pending_jobs')}
-                      className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 cursor-pointer transition-all"
-                    >
-                      <div className="text-xs text-slate-400">Jobs in Queue</div>
-                      <div className="text-xl font-bold font-mono text-white mt-1">{activeQueueCount}</div>
-                      <div className="text-[10px] text-amber-400 mt-0.5">
-                        {notCompletedCount > 0 ? `${notCompletedCount} marked not completed →` : 'Inspect queue & mark status →'}
-                      </div>
-                    </div>
-
-                    <div 
-                      onClick={() => setCurrentView('existing_inventory')}
-                      className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500/50 cursor-pointer transition-all"
-                    >
-                      <div className="text-xs text-slate-400">Existing Inventory</div>
-                      <div className="text-xl font-bold font-mono text-white mt-1">{inventory.length} Lots</div>
-                      <div className="text-[10px] text-blue-400 mt-0.5">View printed & raw stock →</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div 
+                    onClick={() => setCurrentView('pending_jobs')}
+                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 cursor-pointer transition-all"
+                  >
+                    <div className="text-xs text-slate-400">Jobs in Queue</div>
+                    <div className="text-xl font-bold font-mono text-white mt-1">{activeQueueCount}</div>
+                    <div className="text-[10px] text-amber-400 mt-0.5">
+                      {notCompletedCount > 0 ? `${notCompletedCount} marked not completed →` : 'Inspect queue & mark status →'}
                     </div>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
-                    <button
-                      onClick={() => setCurrentView('order_inventory')}
-                      className="w-full sm:flex-1 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <Layers className="w-4 h-4 text-amber-400" />
-                      <span>Order Inventory Portal</span>
-                    </button>
-                    <button
-                      onClick={() => setCurrentView('data')}
-                      className="w-full sm:flex-1 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/80 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
-                    >
-                      <Database className="w-4 h-4 text-emerald-400" />
-                      <span>Data (Stock & Press)</span>
-                    </button>
+                  <div 
+                    onClick={() => setCurrentView('existing_inventory')}
+                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500/50 cursor-pointer transition-all"
+                  >
+                    <div className="text-xs text-slate-400">Existing Inventory</div>
+                    <div className="text-xl font-bold font-mono text-white mt-1">{inventory.length} Lots</div>
+                    <div className="text-[10px] text-blue-400 mt-0.5">View printed & raw stock →</div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
-                    <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                      <span>Database Engine</span>
-                      <Database className="w-4 h-4 text-emerald-400" />
-                    </div>
-                    <div className="text-xl font-bold font-mono text-emerald-400">mg-manager-3ab66</div>
-                    <p className="text-[11px] text-slate-400 mt-1">Google Cloud Firestore Active</p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
-                    <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                      <span>Paper Reel Inventory</span>
-                      <Box className="w-4 h-4 text-blue-400" />
-                    </div>
-                    <div className="text-xl font-bold font-mono text-white">{inventory.length} Registered</div>
-                    <p className="text-[11px] text-slate-400 mt-1">Kraft Liner & Fluting Stock</p>
-                  </div>
+                <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
+                  <button
+                    onClick={() => setCurrentView('order_inventory')}
+                    className="w-full sm:flex-1 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <Layers className="w-4 h-4 text-amber-400" />
+                    <span>Order Inventory Portal</span>
+                  </button>
+                  <button
+                    onClick={() => setCurrentView('data')}
+                    className="w-full sm:flex-1 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/80 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+                  >
+                    <Database className="w-4 h-4 text-emerald-400" />
+                    <span>Data (Stock & Press)</span>
+                  </button>
                 </div>
-
               </div>
 
-              {/* Local Ollama AI Assistant with Full Live App Data Access */}
-              <div className="lg:col-span-6">
-                <GeminiChatBot
-                  jobs={jobs}
-                  inventory={inventory}
-                  quotations={quotations}
-                  daybookAccounts={daybookAccounts}
-                  daybookEntries={daybookEntries}
-                  settings={{
-                    jobTypes,
-                    stockTypes,
-                    suppliers,
-                    presses,
-                    printTypes,
-                    dieMakers,
-                    punchTypes,
-                    jobProcesses,
-                    daybookPurposes,
-                  }}
-                />
+              <div className="lg:col-span-4 space-y-4">
+                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
+                  <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+                    <span>Database Engine</span>
+                    <Database className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="text-xl font-bold font-mono text-emerald-400">mg-manager-3ab66</div>
+                  <p className="text-[11px] text-slate-400 mt-1">Google Cloud Firestore Active</p>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
+                  <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+                    <span>Paper Reel Inventory</span>
+                    <Box className="w-4 h-4 text-blue-400" />
+                  </div>
+                  <div className="text-xl font-bold font-mono text-white">{inventory.length} Registered</div>
+                  <p className="text-[11px] text-slate-400 mt-1">Kraft Liner & Fluting Stock</p>
+                </div>
               </div>
             </div>
           </div>
