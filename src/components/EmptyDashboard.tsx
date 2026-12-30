@@ -1304,9 +1304,6 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
                     Firebase Connected
                   </span>
                 </h1>
-                <p className="text-xs text-slate-400 mt-1">
-                  Corrugation packaging operations console · Manage <strong className="text-amber-400">Jobs</strong> & <strong className="text-blue-400">Inventory</strong> via 3-line top-left menu
-                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1328,80 +1325,54 @@ export const EmptyDashboard: React.FC<EmptyDashboardProps> = ({ onLogout, curren
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-8 p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Briefcase className="w-5 h-5 text-amber-400" />
-                    <h2 className="text-base font-bold text-white">Jobs & Inventory Operations</h2>
-                  </div>
-                  <span className="text-xs font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                    {activeQueueCount} Active Jobs
-                  </span>
+            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Briefcase className="w-5 h-5 text-amber-400" />
+                  <h2 className="text-base font-bold text-white">Jobs & Inventory Operations</h2>
                 </div>
+                <span className="text-xs font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                  {activeQueueCount} Active Jobs
+                </span>
+              </div>
 
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  All jobs and inventory orders are continuously synced with your Firestore database (<code className="text-amber-300 font-mono">mg-manager-3ab66</code>). Use the top-left 3-line menu or quick actions below to manage production, stock, daybook, quotations, and QR labels.
-                </p>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div 
-                    onClick={() => setCurrentView('pending_jobs')}
-                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 cursor-pointer transition-all"
-                  >
-                    <div className="text-xs text-slate-400">Jobs in Queue</div>
-                    <div className="text-xl font-bold font-mono text-white mt-1">{activeQueueCount}</div>
-                    <div className="text-[10px] text-amber-400 mt-0.5">
-                      {notCompletedCount > 0 ? `${notCompletedCount} marked not completed →` : 'Inspect queue & mark status →'}
-                    </div>
-                  </div>
-
-                  <div 
-                    onClick={() => setCurrentView('existing_inventory')}
-                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500/50 cursor-pointer transition-all"
-                  >
-                    <div className="text-xs text-slate-400">Existing Inventory</div>
-                    <div className="text-xl font-bold font-mono text-white mt-1">{inventory.length} Lots</div>
-                    <div className="text-[10px] text-blue-400 mt-0.5">View printed & raw stock →</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div 
+                  onClick={() => setCurrentView('pending_jobs')}
+                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 cursor-pointer transition-all"
+                >
+                  <div className="text-xs text-slate-400">Jobs in Queue</div>
+                  <div className="text-xl font-bold font-mono text-white mt-1">{activeQueueCount}</div>
+                  <div className="text-[10px] text-amber-400 mt-0.5">
+                    {notCompletedCount > 0 ? `${notCompletedCount} marked not completed →` : 'Inspect queue & mark status →'}
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
-                  <button
-                    onClick={() => setCurrentView('order_inventory')}
-                    className="w-full sm:flex-1 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
-                  >
-                    <Layers className="w-4 h-4 text-amber-400" />
-                    <span>Order Inventory Portal</span>
-                  </button>
-                  <button
-                    onClick={() => setCurrentView('data')}
-                    className="w-full sm:flex-1 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/80 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
-                  >
-                    <Database className="w-4 h-4 text-emerald-400" />
-                    <span>Data (Stock & Press)</span>
-                  </button>
+                <div 
+                  onClick={() => setCurrentView('existing_inventory')}
+                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-blue-500/50 cursor-pointer transition-all"
+                >
+                  <div className="text-xs text-slate-400">Existing Inventory</div>
+                  <div className="text-xl font-bold font-mono text-white mt-1">{inventory.length} Lots</div>
+                  <div className="text-[10px] text-blue-400 mt-0.5">View printed & raw stock →</div>
                 </div>
               </div>
 
-              <div className="lg:col-span-4 space-y-4">
-                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
-                  <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                    <span>Database Engine</span>
-                    <Database className="w-4 h-4 text-emerald-400" />
-                  </div>
-                  <div className="text-xl font-bold font-mono text-emerald-400">mg-manager-3ab66</div>
-                  <p className="text-[11px] text-slate-400 mt-1">Google Cloud Firestore Active</p>
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800/80">
-                  <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                    <span>Paper Reel Inventory</span>
-                    <Box className="w-4 h-4 text-blue-400" />
-                  </div>
-                  <div className="text-xl font-bold font-mono text-white">{inventory.length} Registered</div>
-                  <p className="text-[11px] text-slate-400 mt-1">Kraft Liner & Fluting Stock</p>
-                </div>
+              <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
+                <button
+                  onClick={() => setCurrentView('order_inventory')}
+                  className="w-full sm:flex-1 py-2 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Layers className="w-4 h-4 text-amber-400" />
+                  <span>Order Inventory Portal</span>
+                </button>
+                <button
+                  onClick={() => setCurrentView('data')}
+                  className="w-full sm:flex-1 py-2 text-xs font-semibold text-emerald-300 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/80 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+                >
+                  <Database className="w-4 h-4 text-emerald-400" />
+                  <span>Data (Stock & Press)</span>
+                </button>
               </div>
             </div>
           </div>
